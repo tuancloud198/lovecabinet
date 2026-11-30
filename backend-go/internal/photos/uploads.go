@@ -284,12 +284,13 @@ type Completion struct {
 
 // CompleteUploads finishes several uploads, each on its own: (photo or nil, message or "") in order. Videos are
 // ready; images go to "processing" until the Lambda reports their WebP copies.
+//
+// A single PUT is in S3 as soon as it's sent, so the Lambda can convert it (and report "ready" or "failed")
+// before the app finishes the upload: finishing still checks the file, and keeps the Lambda's status. Finishing
+// an upload twice (a retried request) gives the photo again.
 func CompleteUploads(ctx context.Context, app *core.App, items []Completion) ([]*media.Photo, []string, error) {
 	errs := make([]string, len(items))
-	for i, it := range items {
-		if it.Photo.Status != "uploading" {
-			errs[i] = "Tệp này đã tải lên xong rồi."
-		}
+	for _, it := range items {
 		sort.Slice(it.Parts, func(a, b int) bool { return it.Parts[a].Number < it.Parts[b].Number })
 	}
 	parallel(len(items), func(i int) {
@@ -310,16 +311,17 @@ func CompleteUploads(ctx context.Context, app *core.App, items []Completion) ([]
 			if errs[i] != "" {
 				continue
 			}
-			p.UploadID = ""
-			p.Status = "processing"
-			if p.IsVideo() {
-				p.Status = "ready"
-			} else if app.Cfg.MediaProcessing == "inline" {
-				p.Status = "ready" // no Lambda locally: the original serves every size (see PORTING.md)
+			status := "processing"
+			if p.IsVideo() || app.Cfg.MediaProcessing == "inline" { // inline: no Lambda locally, the original serves every size
+				status = "ready"
 			}
-			if _, err := tx.Exec(ctx, `UPDATE photos_photo SET upload_id = '', status = $2 WHERE id = $1`, p.ID, p.Status); err != nil {
+			// Only an upload still "uploading" changes status: the Lambda's result, if it came first, stays.
+			err := tx.QueryRow(ctx, `UPDATE photos_photo SET upload_id = '', status = CASE WHEN status = 'uploading' THEN $2 ELSE status END
+				WHERE id = $1 RETURNING status, variants, variant_ext, width, height`, p.ID, status).Scan(&p.Status, &p.Variants, &p.VariantExt, &p.Width, &p.Height)
+			if err != nil {
 				return err
 			}
+			p.UploadID = ""
 			done[i] = p
 		}
 		return nil

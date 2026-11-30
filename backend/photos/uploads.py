@@ -163,12 +163,12 @@ def _finish_on_s3(item):
 def complete_uploads(items):
     """Finish several uploads: items [(photo, parts [{number, etag}])]. Each succeeds or fails on its own; returns
     [(photo or None, error or None)] in order. Videos are ready; images go to 'processing' until their WebP
-    copies exist."""
+    copies exist. A single PUT is in S3 as soon as it's sent, so the Lambda can report 'ready'/'failed' before
+    the app finishes the upload: finishing still checks the file and keeps the Lambda's status; finishing twice
+    (a retried request) gives the photo again."""
+    from django.db.models import Case, F, Value, When
     checked = []
     for photo, parts in items:
-        if photo.status != 'uploading':
-            checked.append((photo, None, 'Tệp này đã tải lên xong rồi.'))
-            continue
         try:
             parts = sorted(({'PartNumber': int(p['number']), 'ETag': str(p['etag'])} for p in parts), key=lambda p: p['PartNumber'])
         except (KeyError, TypeError, ValueError):
@@ -185,16 +185,19 @@ def complete_uploads(items):
                 bad.append(photo.pk)  # its objects are already gone
             results.append((None, error))
             continue
-        photo.upload_id = ''
-        photo.status = 'ready' if photo.content_type.startswith('video/') else 'processing'
         finished.append(photo)
         results.append((photo, None))
     Photo.objects.filter(pk__in=bad).delete()
-    Photo.objects.bulk_update(finished, ['upload_id', 'status'])  # one UPDATE for all of them
-    if settings.MEDIA_PROCESSING == 'inline':
-        for photo in finished:
-            if photo.status == 'processing':
-                process_inline(photo)
+    if finished:  # one UPDATE; only uploads still 'uploading' change status (the Lambda's result, if first, stays)
+        videos = [p.pk for p in finished if p.content_type.startswith('video/')]
+        Photo.objects.filter(pk__in=[p.pk for p in finished]).update(upload_id='', status=Case(
+            When(status='uploading', pk__in=videos, then=Value('ready')), When(status='uploading', then=Value('processing')), default=F('status')))
+        fresh = {p.pk: p for p in Photo.objects.filter(pk__in=[p.pk for p in finished])}
+        results = [(fresh.get(photo.pk), None) if photo else (photo, error) for photo, error in results]
+        if settings.MEDIA_PROCESSING == 'inline':
+            for photo in fresh.values():
+                if photo.status == 'processing':
+                    process_inline(photo)
     return results
 
 
