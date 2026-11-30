@@ -1,7 +1,8 @@
 """Uploads go from the browser straight to the bucket: the backend never handles the bytes.
 
-1. start_upload: checks type and size, picks the key, starts an S3 multipart upload and returns presigned URLs,
-   one per part (PART_SIZE each; a small photo is a single part).
+1. start_upload: checks type and size, picks the key and returns presigned URLs. A file of at most PART_SIZE
+   (nearly every photo) gets one presigned PUT, signed for its exact size and type, so S3 rejects anything
+   else; a bigger one starts an S3 multipart upload with a URL per part.
 2. The browser PUTs the parts to S3 (with S3_ACCELERATE, through the nearest AWS edge) and keeps their ETags.
 3. complete_upload: finishes the multipart upload and checks the file really is what it said. Images then get
    WebP copies: the Lambda (infra/lambda/media, an S3 trigger) makes them and reports to media_processed(); with
@@ -74,8 +75,16 @@ def _delete_objects(photo):
 
 def part_urls(photo, numbers, signer=None):
     signer = signer or _signer()
+    if not photo.upload_id:  # one PUT: the browser must send exactly this size and type
+        return [{'number': 1, 'url': signer.generate_presigned_url('put_object', ExpiresIn=URL_EXPIRY, Params={
+            'Bucket': settings.MINIO_BUCKET, 'Key': photo.object_key, 'ContentType': photo.content_type, 'ContentLength': photo.size})}]
     return [{'number': n, 'url': signer.generate_presigned_url('upload_part', ExpiresIn=URL_EXPIRY, Params={
         'Bucket': settings.MINIO_BUCKET, 'Key': photo.object_key, 'UploadId': photo.upload_id, 'PartNumber': n})} for n in numbers]
+
+
+def put_headers(photo):
+    """Headers the browser must send with its PUT(s): the signed type for a single PUT, none for parts."""
+    return {} if photo.upload_id else {'Content-Type': photo.content_type}
 
 
 def _check(content_type, size):
@@ -97,10 +106,12 @@ def start_uploads(user, files):
     cleanup_abandoned(couple)
     keys = [f'media/c{couple.pk}/p/{uuid.uuid4().hex}.{TYPES[f["content_type"]]}' for f in files]
     client = storage()
-    upload_ids = _parallel(lambda kf: client.create_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=kf[0], ContentType=kf[1]['content_type'])['UploadId'], list(zip(keys, files)))
+    # Only files bigger than one part need an S3 multipart upload (an S3 call each); small ones are one signed PUT.
+    big = [(key, f) for key, f in zip(keys, files) if f['size'] > PART_SIZE]
+    started = dict(zip((key for key, _ in big), _parallel(lambda kf: client.create_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=kf[0], ContentType=kf[1]['content_type'])['UploadId'], big)))
     photos = Photo.objects.bulk_create([
-        Photo(memory=f.get('memory'), uploaded_by=user, object_key=key, content_type=f['content_type'], status='uploading', upload_id=upload_id, variant_ext='webp', **(f.get('location') or {}))
-        for f, key, upload_id in zip(files, keys, upload_ids)])
+        Photo(memory=f.get('memory'), uploaded_by=user, object_key=key, content_type=f['content_type'], status='uploading', upload_id=started.get(key, ''), size=f['size'], variant_ext='webp', **(f.get('location') or {}))
+        for f, key in zip(files, keys)])
     signer = _signer()
     return [(photo, part_urls(photo, range(1, math.ceil(f['size'] / PART_SIZE) + 1), signer)) for photo, f in zip(photos, files)]
 
@@ -132,14 +143,17 @@ def _finish_on_s3(item):
     photo, parts = item
     client = storage()
     try:
-        client.complete_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, UploadId=photo.upload_id, MultipartUpload={'Parts': parts})
+        if photo.upload_id:  # multipart: put the parts together (a single PUT is complete as soon as it's stored)
+            client.complete_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, UploadId=photo.upload_id, MultipartUpload={'Parts': parts})
+        # One read of the first 32 bytes: the file is there, its real size (Content-Range) and what it starts like.
+        head = client.get_object(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, Range='bytes=0-31')
     except ClientError as error:
         logger.warning('Complete failed for %s: %s', photo.object_key, error)
         return 'Tải lên chưa xong, thử lại nhé.'
-    head = client.get_object(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, Range='bytes=0-31')
     size = int(head.get('ContentRange', '/0').rsplit('/', 1)[-1] or 0)
     kind = photo.content_type.split('/')[0]
-    if size > MAX_MB[kind] * 1024 * 1024 or not _looks_like(photo.content_type, head['Body'].read()):
+    wrong_size = size > MAX_MB[kind] * 1024 * 1024 or (not photo.upload_id and photo.size is not None and size != photo.size)
+    if wrong_size or not _looks_like(photo.content_type, head['Body'].read()):
         logger.warning('Upload rejected: %s (%s, %s bytes)', photo.object_key, photo.content_type, size)
         _delete_objects(photo)
         return BAD_FILE

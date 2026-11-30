@@ -1,5 +1,6 @@
 // Photos and videos go from the phone straight to S3; the backend only signs (backend photos/uploads.py):
-// 1. POST uploads/batch/ -> per file an upload id and a presigned URL per part (part_size bytes each)
+// 1. POST uploads/batch/ -> per file an upload id and presigned URL(s): one signed PUT for a file of at most
+//    part_size (sent with the returned headers), else a URL per part (part_size bytes each)
 // 2. PUT each part to S3, retried, keeping S3's ETag for it. All parts of all files share one pool of
 //    MAX_IN_FLIGHT uploads: S3 speaks HTTP/1.1 and browsers open at most 6 connections per host.
 // 3. POST uploads/complete/ with every file's ETags -> the photos (images get WebP copies a few seconds later)
@@ -16,11 +17,13 @@ export function contentTypeOf(file) {
   return TYPES[file.name.split('.').pop().toLowerCase()] || 'application/octet-stream'
 }
 
-// One part to S3; resolves with its ETag. An expired/invalid URL rejects with { expired: true }.
-function putPart(url, blob, onProgress) {
+// One part to S3; resolves with its ETag. An expired/invalid URL rejects with { expired: true }. headers: what
+// the URL was signed with (a small file's single PUT is signed for its type and size; S3 refuses anything else).
+function putPart(url, blob, onProgress, headers = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', url)
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = event => onProgress(event.loaded)
     xhr.onload = () => {
       const etag = xhr.getResponseHeader('ETag')
@@ -59,7 +62,7 @@ async function sendParts(file, upload, onProgress) {
     const blob = file.slice((number - 1) * partSize, number * partSize)
     for (let attempt = 1; ; attempt++) {
       try {
-        etags.push({ number, etag: await inPool(() => putPart(urls.get(number), blob, bytes => { sent.set(number, bytes); report() })) })
+        etags.push({ number, etag: await inPool(() => putPart(urls.get(number), blob, bytes => { sent.set(number, bytes); report() }, upload.headers)) })
         return
       } catch (error) {
         sent.set(number, 0)

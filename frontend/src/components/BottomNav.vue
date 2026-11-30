@@ -14,7 +14,7 @@ const tabs = [
   { name: 'profile', label: 'Hồ Sơ', icon: UserRound },
 ]
 // Đố vui gets a dot while the partner has questions waiting for me.
-const quizWaiting = computed(() => state.quiz.some(q => q.author !== state.me?.id && !q.answer))
+const quizWaiting = computed(() => state.quizWaiting > 0) // from bootstrap; the quiz tab keeps it in step
 </script>
 
 <template>

@@ -9,7 +9,8 @@ class Photo(Timestamped):
     uploaded_by = models.ForeignKey('users.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='uploads')
     # uploading (parts going to S3) -> processing (images: the Lambda makes WebP copies) -> ready | failed
     status = models.CharField(max_length=12, choices=STATUSES, default='ready')
-    upload_id = models.CharField(max_length=300, blank=True)  # S3 multipart upload, while uploading
+    upload_id = models.CharField(max_length=300, blank=True)  # S3 multipart upload, while uploading ('' = one signed PUT)
+    size = models.BigIntegerField(null=True, blank=True)  # bytes, as declared when the upload started
     object_key = models.CharField(max_length=500, unique=True)
     content_type = models.CharField(max_length=100)
     # Where this photo/video was taken (its own GPS). A memory can span several places; items without

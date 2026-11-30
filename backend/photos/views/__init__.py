@@ -88,19 +88,19 @@ class UploadViewSet(viewsets.GenericViewSet):
         return Photo.objects.filter(uploaded_by__membership__couple=couple_for(self.request.user))
     def create(self, request):
         from memories.models import Memory
-        from photos.uploads import PART_SIZE, start_upload
+        from photos.uploads import PART_SIZE, put_headers, start_upload
         serializer = UploadStartSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         memory = get_object_or_404(Memory, pk=data['memory'], jar__cabinet__couple=couple_for(request.user)) if data.get('memory') else None
         photo, parts = start_upload(request.user, data['content_type'], data['size'], memory, serializer.location())
-        return Response({'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts}, status=201)
+        return Response({'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts, 'headers': put_headers(photo)}, status=201)
     @action(detail=False, methods=['post'])
     def batch(self, request):
         """Start several uploads in one request (a memory's photos): {files: [{content_type, size, memory?, latitude?,
         longitude?, place?}]} -> {uploads: [{id, part_size, parts}]} in the same order."""
         from memories.models import Memory
-        from photos.uploads import PART_SIZE, start_uploads
+        from photos.uploads import PART_SIZE, put_headers, start_uploads
         serializer = UploadBatchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         items = serializer.validated_data['files']
@@ -113,7 +113,7 @@ class UploadViewSet(viewsets.GenericViewSet):
             location = {} if data.get('latitude') is None else {'latitude': data['latitude'], 'longitude': data['longitude'], 'place': data.get('place', '')}
             files.append({'content_type': data['content_type'], 'size': data['size'], 'memory': memories.get(data.get('memory')), 'location': location})
         started = start_uploads(request.user, files)
-        return Response({'uploads': [{'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts} for photo, parts in started]}, status=201)
+        return Response({'uploads': [{'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts, 'headers': put_headers(photo)} for photo, parts in started]}, status=201)
     @action(detail=False, methods=['post'], url_path='complete')
     def complete_many(self, request):
         """Finish several uploads: {uploads: [{id, parts: [{number, etag}]}]} -> {results: [{id, photo} | {id, error}]}.
@@ -141,7 +141,7 @@ class UploadViewSet(viewsets.GenericViewSet):
         numbers = request.data.get('numbers')
         if photo.status != 'uploading' or not isinstance(numbers, list) or not numbers or len(numbers) > 10000 or not all(isinstance(n, int) and 1 <= n <= 10000 for n in numbers):
             raise ValidationError('Yêu cầu không hợp lệ.')
-        return Response({'parts': part_urls(photo, numbers)})
+        return Response({'parts': part_urls(photo, numbers)})  # a single PUT: its one URL, re-signed
     @action(detail=True, methods=['post'])
     def complete(self, request, pk=None):
         from photos.uploads import complete_upload

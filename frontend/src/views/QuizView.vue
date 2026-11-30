@@ -1,7 +1,7 @@
 <script setup>
 // Đố vui: each partner writes multiple-choice questions about themselves; the other answers them.
 // Every answer gives the pet QUIZ_POINTS; answering on consecutive days (either of us) builds the streak.
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { Check, Flame, Plus, RefreshCw, Star, Trophy, X } from 'lucide-vue-next'
 import { api } from '@/api.js'
 import { QUIZ_POINTS } from '@/characters.js'
@@ -23,6 +23,17 @@ const asked = computed(() => state.quiz.filter(q => q.author === me.value).sort(
 const answered = computed(() => state.quiz.filter(q => q.author !== me.value && q.answer).sort((a, b) => b.answer.created_at.localeCompare(a.answer.created_at)))
 const answeredToday = computed(() => state.quiz.some(q => q.answer?.answered_on === isoDate()))
 const tab = ref('waiting') // waiting | asked | answered
+
+// The questions are loaded here (not with the app's data): on opening and after every load().
+const loaded = ref(false)
+async function loadQuiz() {
+  try {
+    state.quiz = await api('quiz-questions/')
+    loaded.value = true
+  } catch { /* keep what's shown */ }
+}
+watch(() => state.version, loadQuiz, { immediate: true })
+watch(() => waiting.value.length, n => { if (loaded.value) state.quizWaiting = n }) // the nav's dot
 
 // ---- Answering ----
 const current = ref(null) // the question being answered

@@ -13,6 +13,8 @@ export const state = reactive({
   recentMemories: [], // the latest memories added (bootstrap): notifications; screens load their own (memories.js)
   recentComments: [], // the couple's latest comments (bootstrap), for notifications
   version: 0, // bumped by every load(): screens reload their memories
+  onThisDay: [], // "Ngày này năm xưa" groups (bootstrap)
+  quizWaiting: 0, // questions waiting for me (bootstrap; the quiz tab keeps it in step)
   events: [],
   /** Couple quiz questions (both partners'), newest first. */
   quiz: [],
@@ -73,8 +75,10 @@ export async function load() {
   state.me = data.me
   state.couple = data.couple
   if (state.couple) {
-    ;({ cabinets: state.cabinets, jars: state.jars, events: state.events, quiz: state.quiz, shop: state.shop } = data)
+    ;({ cabinets: state.cabinets, jars: state.jars, events: state.events, shop: state.shop } = data) // quiz: loaded by the quiz tab
     state.recentMemories = data.recent_memories || []
+    state.onThisDay = data.on_this_day || []
+    state.quizWaiting = data.quiz_waiting || 0
     state.recentComments = data.recent_comments || []
   } else {
     state.invites = data.invites
@@ -120,7 +124,7 @@ export async function signIn(token) {
 function signOutLocally() {
   setToken('')
   clearPhotos()
-  Object.assign(state, { token: '', me: null, couple: null, cabinets: [], jars: [], recentMemories: [], recentComments: [], events: [], quiz: [], shop: null, preview: null, invites: emptyInvites(), onboarding: '', justPaired: false, view: { name: 'cabinet', params: {} } })
+  Object.assign(state, { token: '', me: null, couple: null, cabinets: [], jars: [], recentMemories: [], recentComments: [], onThisDay: [], quizWaiting: 0, events: [], quiz: [], shop: null, preview: null, invites: emptyInvites(), onboarding: '', justPaired: false, view: { name: 'cabinet', params: {} } })
 }
 
 // Signing out (or in as someone else) in another tab applies here too.

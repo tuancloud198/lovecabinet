@@ -780,6 +780,9 @@ def fake_s3(objects):
     client = MagicMock()
     client.create_multipart_upload.return_value = {'UploadId': 'up-1'}
     def get_object(Bucket, Key, Range=None):
+        if Key not in objects:  # like S3: a missing object is an error response
+            from botocore.exceptions import ClientError
+            raise ClientError({'Error': {'Code': 'NoSuchKey', 'Message': 'missing'}}, 'GetObject')
         data = objects[Key]
         if Range:
             start, end = (int(n) for n in Range.removeprefix('bytes=').split('-'))
@@ -914,15 +917,19 @@ class DirectUploadTests(APITestCase):
     def test_batch_start_and_complete(self, storage):
         objects = {}
         storage.return_value = s3 = fake_s3(objects)
-        response = self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': 1000, 'latitude': 21.0, 'longitude': 105.8, 'place': 'Hà Nội'}] + [{'content_type': 'image/jpeg', 'size': 1000}] * 19 + [{'content_type': 'video/mp4', 'size': 20 * 1024 * 1024}]}, format='json')
+        photo_bytes = jpeg_bytes((300, 200))
+        n = len(photo_bytes)
+        response = self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': n, 'latitude': 21.0, 'longitude': 105.8, 'place': 'Hà Nội'}] + [{'content_type': 'image/jpeg', 'size': n}] * 19 + [{'content_type': 'video/mp4', 'size': 20 * 1024 * 1024}]}, format='json')
         self.assertEqual(response.status_code, 201)
         uploads = response.data['uploads']
-        self.assertEqual((len(uploads), [len(u['parts']) for u in uploads][-1], s3.create_multipart_upload.call_count), (21, 3, 21))  # 20 MB video = 3 parts
+        # Small photos: one signed PUT each, no S3 call to start; only the 20 MB video starts a multipart upload (3 parts)
+        self.assertEqual((len(uploads), [len(u['parts']) for u in uploads][-1], s3.create_multipart_upload.call_count), (21, 3, 1))
+        self.assertEqual((uploads[0]['headers'], uploads[-1]['headers']), ({'Content-Type': 'image/jpeg'}, {}))
         photos = {p.pk: p for p in Photo.objects.all()}
         self.assertEqual((photos[uploads[0]['id']].place, photos[uploads[1]['id']].latitude), ('Hà Nội', None))
         for u in uploads[:-2]:  # 19 good photos
-            objects[photos[u['id']].object_key] = jpeg_bytes((300, 200))
-        objects[photos[uploads[-2]['id']].object_key] = b'not a photo at all, just text....'  # a bad one
+            objects[photos[u['id']].object_key] = photo_bytes
+        objects[photos[uploads[-2]['id']].object_key] = b'x' * n  # a bad one: right size, not a photo
         objects[photos[uploads[-1]['id']].object_key] = b'\x00\x00\x00\x18ftypisom' + b'\x00' * 40
         body = {'uploads': [{'id': u['id'], 'parts': [{'number': p['number'], 'etag': f'e{p["number"]}'} for p in u['parts']]} for u in uploads] + [{'id': 999999, 'parts': [{'number': 1, 'etag': 'x'}]}]}
         results = self.client.post('/api/uploads/complete/', body, format='json').data['results']
@@ -930,6 +937,7 @@ class DirectUploadTests(APITestCase):
         self.assertEqual(sum('photo' in r for r in results), 20)  # 19 photos + the video
         self.assertEqual([r['error'] for r in results if 'error' in r], ['Tệp không đúng định dạng hoặc quá lớn.', 'Không tìm thấy tệp tải lên.'])
         self.assertEqual(results[-2]['photo']['status'], 'ready')  # the video
+        self.assertEqual(s3.complete_multipart_upload.call_count, 1)  # only the video was multipart
         self.assertEqual(Photo.objects.filter(status='ready').count(), 20)  # inline processing here; the bad one is gone
         self.assertEqual(self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': 10}] * 31}, format='json').status_code, 400)
         self.assertEqual(self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': 10, 'memory': 999999}]}, format='json').status_code, 400)
@@ -947,6 +955,60 @@ class DirectUploadTests(APITestCase):
         self.client.force_authenticate(lonely)
         data = self.client.get('/api/bootstrap/').data
         self.assertEqual((data['couple'], data['invites']), (None, {'received': [], 'sent': []}))
+
+    @patch('photos.uploads.storage')
+    def test_small_file_is_one_signed_put(self, storage):
+        objects = {}
+        storage.return_value = s3 = fake_s3(objects)
+        data = jpeg_bytes((300, 200))
+        start = self.start(size=len(data))
+        self.assertEqual(start.status_code, 201)
+        url = start.data['parts'][0]['url']
+        self.assertEqual((len(start.data['parts']), start.data['headers']), (1, {'Content-Type': 'image/jpeg'}))
+        self.assertIn('X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost', url)  # S3 rejects any other size or type
+        self.assertNotIn('uploadId', url)
+        s3.create_multipart_upload.assert_not_called()
+        photo = Photo.objects.get()
+        self.assertEqual((photo.upload_id, photo.size), ('', len(data)))
+        fresh = self.client.post(f'/api/uploads/{photo.pk}/parts/', {'numbers': [1]}, format='json').data['parts']
+        self.assertEqual(len(fresh), 1)  # an expired URL can be re-signed
+        self.assertEqual(self.client.post(f'/api/uploads/{photo.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json').status_code, 400)  # nothing uploaded yet
+        objects[photo.object_key] = data
+        s3.get_object.reset_mock()
+        response = self.client.post(f'/api/uploads/{photo.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json')
+        self.assertEqual((response.status_code, response.data['status']), (200, 'ready'))
+        s3.complete_multipart_upload.assert_not_called()
+        self.assertEqual([c.kwargs.get('Range') for c in s3.get_object.call_args_list][0], 'bytes=0-31')  # one read to finish (then the inline WebP copies)
+        self.start(size=len(data))  # a different size than declared is refused
+        other = Photo.objects.get(status='uploading')
+        objects[other.object_key] = data + b'more'
+        self.assertEqual(self.client.post(f'/api/uploads/{other.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json').status_code, 400)
+        self.assertFalse(Photo.objects.filter(pk=other.pk).exists())
+
+    def test_bootstrap_on_this_day_and_quiz_waiting(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from quizzes.models import Question
+        today = timezone.localdate()
+        def made(day, title):
+            return Memory.objects.create(jar=self.jar, author=self.alice, title=title, date=day)
+        week = made(today - timedelta(days=7), 'Tuần trước')
+        two_years = made(today.replace(year=today.year - 2) if not (today.month == 2 and today.day == 29) else today - timedelta(days=730), 'Hai năm')
+        made(today - timedelta(days=3), 'Không phải ngày này')
+        Question.objects.create(couple=self.couple, author=self.bob, text='?', choices=['a', 'b'], correct=0)  # waits for Alice
+        self.client.force_authenticate(self.alice)
+        data = self.client.get('/api/bootstrap/?memories=recent').json()
+        self.assertNotIn('quiz', data)  # the quiz tab loads its own questions
+        self.assertEqual(data['quiz_waiting'], 1)
+        groups = {(g['kind'], g['years']): [m['title'] for m in g['memories']] for g in data['on_this_day']}
+        self.assertEqual(groups[('week', 0)], [week.title])
+        if not (today.month == 2 and today.day == 29):
+            self.assertEqual(groups[('year', 2)], [two_years.title])
+        self.assertNotIn(('year', 1), groups)  # no memory that day: left out
+        self.assertNotIn('comments', data['on_this_day'][0]['memories'][0])  # compact
+        self.client.force_authenticate(self.bob)
+        self.assertEqual(self.client.get('/api/bootstrap/?memories=recent').json()['quiz_waiting'], 0)  # his own question
+        self.assertIn('quiz', self.client.get('/api/bootstrap/').json())  # apps from before still get it
 
     @patch('photos.uploads.storage')
     def test_abandoned_and_removed_uploads_are_cleaned_up(self, storage):
