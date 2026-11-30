@@ -27,7 +27,9 @@ class MemorySerializer(serializers.ModelSerializer):
             attrs['place'] = ''
         return attrs
     def get_liked(self, obj):
-        return obj.reactions.filter(author=self.context['request'].user).exists()
+        # From the prefetched reactions (MemoryViewSet), not one query per memory.
+        user_id = self.context['request'].user.id
+        return any(r.author_id == user_id for r in obj.reactions.all())
     class Meta:
         model = Memory
         fields = ['id', 'jar', 'title', 'story', 'date', 'emoji', 'latitude', 'longitude', 'place', 'author', 'author_name', 'created_at', 'photos', 'comments', 'likes', 'liked', 'staged_photos', 'uploads']

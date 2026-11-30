@@ -1,8 +1,8 @@
 // Photos and videos go from the phone straight to S3; the backend only signs (backend photos/uploads.py):
-// 1. POST uploads/ -> an upload id and a presigned URL per part (part_size bytes each; small photos = 1 part)
+// 1. POST uploads/batch/ -> per file an upload id and a presigned URL per part (part_size bytes each)
 // 2. PUT each part to S3, retried, keeping S3's ETag for it. All parts of all files share one pool of
 //    MAX_IN_FLIGHT uploads: S3 speaks HTTP/1.1 and browsers open at most 6 connections per host.
-// 3. POST uploads/<id>/complete/ with the ETags -> the photo (images get WebP copies a few seconds later)
+// 3. POST uploads/complete/ with every file's ETags -> the photos (images get WebP copies a few seconds later)
 // The file is sent as it is: no re-encoding on the phone.
 import { api, ApiError } from '@/api.js'
 
@@ -48,22 +48,13 @@ async function inPool(task) {
   }
 }
 
-/**
- * Upload one file. `memory`: add it to that memory now (else it waits for the memory to be saved with
- * `uploads: [id]`); `location`: { latitude, longitude, place } read from the photo. onProgress gets 0..1.
- * Resolves with the photo (as the API returns it).
- */
-export async function uploadFile(file, { memory, location } = {}, onProgress) {
-  const start = await api('uploads/', {
-    method: 'POST',
-    body: { content_type: contentTypeOf(file), size: file.size, ...(memory ? { memory } : {}), ...(location ?? {}) },
-  })
-  const { id, part_size: partSize } = start
-  const urls = new Map(start.parts.map(p => [p.number, p.url]))
+// All parts of one started upload ({ id, part_size, parts }) through the pool; resolves with [{ number, etag }].
+async function sendParts(file, upload, onProgress) {
+  const { id, part_size: partSize } = upload
+  const urls = new Map(upload.parts.map(p => [p.number, p.url]))
   const sent = new Map() // part number -> bytes sent, for the progress bar
   const report = () => onProgress?.(Math.min(1, [...sent.values()].reduce((a, b) => a + b, 0) / file.size))
   const etags = []
-
   async function sendPart(number) {
     const blob = file.slice((number - 1) * partSize, number * partSize)
     for (let attempt = 1; ; attempt++) {
@@ -79,37 +70,61 @@ export async function uploadFile(file, { memory, location } = {}, onProgress) {
       }
     }
   }
-
-  try {
-    await Promise.all([...urls.keys()].map(sendPart)) // the pool decides how many run at once
-    return await api(`uploads/${id}/complete/`, { method: 'POST', body: { parts: etags } })
-  } catch (error) {
-    api(`uploads/${id}/`, { method: 'DELETE' }).catch(() => {}) // don't leave half an upload behind
-    throw error
-  }
+  await Promise.all([...urls.keys()].map(sendPart)) // the pool decides how many run at once
+  return etags
 }
 
+const BATCH = 30 // files per start/complete request (the backend's limit)
+
 /**
- * Upload several files at once (their parts share the pool). items: [{ file, memory?, location? }].
- * onDone(index, photo) as each finishes (so a retry can skip it); onProgress({ done, fraction }) with
- * fraction = share of all bytes sent. Every file is attempted; rejects afterwards if any failed.
+ * Upload several files: one request starts them all (uploads/batch/), their parts go to S3 through the
+ * shared pool, one request finishes them (uploads/complete/). items: [{ file, memory?, location? }]
+ * (memory: add to that memory now, else it waits for the memory to be saved with `uploads: [id]`;
+ * location: { latitude, longitude, place }). onDone(index, photo) as each is saved (so a retry can skip
+ * it); onProgress({ done, fraction }), fraction = share of all bytes sent. Every file is attempted; rejects
+ * afterwards if any failed.
  */
 export async function uploadAll(items, onDone, onProgress) {
   const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0) || 1
   const fractions = items.map(() => 0)
   let done = 0
   const report = () => onProgress?.({ done, fraction: items.reduce((sum, item, i) => sum + fractions[i] * item.file.size, 0) / totalBytes })
-  const results = await Promise.allSettled(items.map(async (item, i) => {
-    const photo = await uploadFile(item.file, item, f => { fractions[i] = f; report() })
-    fractions[i] = 1
-    done++
-    report()
-    onDone?.(i, photo)
-    return photo
-  }))
-  const failed = results.find(r => r.status === 'rejected')
-  if (failed) throw failed.reason
-  return results.map(r => r.value)
+  let firstError = null
+  for (let from = 0; from < items.length; from += BATCH) {
+    const group = items.slice(from, from + BATCH)
+    const { uploads } = await api('uploads/batch/', {
+      method: 'POST',
+      body: { files: group.map(item => ({ content_type: contentTypeOf(item.file), size: item.file.size, ...(item.memory ? { memory: item.memory } : {}), ...(item.location ?? {}) })) },
+    })
+    const sent = await Promise.allSettled(group.map(async (item, k) => {
+      const etags = await sendParts(item.file, uploads[k], f => { fractions[from + k] = f; report() })
+      fractions[from + k] = 1
+      done++
+      report()
+      return etags
+    }))
+    sent.forEach((r, k) => {
+      if (r.status === 'rejected') {
+        firstError ??= r.reason
+        discardUpload(uploads[k].id) // don't leave half an upload behind
+      }
+    })
+    const finished = sent.map((r, k) => ({ r, k })).filter(({ r }) => r.status === 'fulfilled')
+    if (!finished.length) continue
+    const { results } = await api('uploads/complete/', { method: 'POST', body: { uploads: finished.map(({ r, k }) => ({ id: uploads[k].id, parts: r.value })) } })
+    results.forEach((result, n) => {
+      if (result.photo) onDone?.(from + finished[n].k, result.photo)
+      else firstError ??= new ApiError(result.error, 400)
+    })
+  }
+  if (firstError) throw firstError
+}
+
+/** Upload one file (see uploadAll); resolves with the photo. */
+export async function uploadFile(file, { memory, location } = {}, onProgress) {
+  let photo = null
+  await uploadAll([{ file, memory, location }], (_, saved) => { photo = saved }, ({ fraction }) => onProgress?.(fraction))
+  return photo
 }
 
 /** Drop an upload that won't be saved (removed from the picker after it was sent). */

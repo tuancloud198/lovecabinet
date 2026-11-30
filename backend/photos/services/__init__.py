@@ -13,8 +13,15 @@ from common.services import couple_for
 from memories.models import Memory
 from photos.models import Photo
 
+_clients = {}
+
 def storage():
-    return boto3.client('s3', endpoint_url=settings.MINIO_ENDPOINT, aws_access_key_id=settings.MINIO_ACCESS_KEY, aws_secret_access_key=settings.MINIO_SECRET_KEY, region_name=settings.MINIO_REGION, config=Config(signature_version='s3v4'))
+    """The S3 client, made once per process: creating one costs ~15 ms of CPU, and clients are thread-safe
+    (with an IAM role they refresh their own temporary credentials)."""
+    key = (settings.MINIO_ENDPOINT, settings.MINIO_ACCESS_KEY, settings.MINIO_REGION)
+    if key not in _clients:
+        _clients[key] = boto3.client('s3', endpoint_url=settings.MINIO_ENDPOINT, aws_access_key_id=settings.MINIO_ACCESS_KEY, aws_secret_access_key=settings.MINIO_SECRET_KEY, region_name=settings.MINIO_REGION, config=Config(signature_version='s3v4'))
+    return _clients[key]
 
 # ---- Photo sizes: the original plus smaller copies, so lists and the memory page don't download
 # multi-MB originals. Copies sit next to the original: {name}.thumb.jpg / .display.jpg (older photos, made by

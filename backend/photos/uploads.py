@@ -20,6 +20,7 @@ import logging
 import math
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import boto3
 from botocore.config import Config
@@ -38,14 +39,31 @@ TYPES = {'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/h
          'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm'}
 MAX_MB = {'image': 80, 'video': 200}
 ABANDONED_AFTER = timedelta(days=1)
+MAX_BATCH = 30  # files per batch request (a memory holds up to 30)
+S3_THREADS = 8  # the S3 calls of one batch request run in parallel
 
+_signers = {}
 
 def _signer():
-    """S3 client for presigning: the accelerate endpoint on Amazon S3, else the endpoint browsers can reach."""
+    """S3 client for presigning, made once per process: the accelerate endpoint, the endpoint browsers can reach
+    (local MinIO), or Amazon S3's regional endpoint (the old global one rejects these signatures for buckets
+    outside us-east-1)."""
     accelerate = settings.S3_ACCELERATE
-    endpoint = None if accelerate else (getattr(settings, 'MINIO_PUBLIC_ENDPOINT', None) or settings.MINIO_ENDPOINT)
-    return boto3.client('s3', endpoint_url=endpoint, aws_access_key_id=settings.MINIO_ACCESS_KEY, aws_secret_access_key=settings.MINIO_SECRET_KEY,
-                        region_name=settings.MINIO_REGION, config=Config(signature_version='s3v4', s3={'use_accelerate_endpoint': accelerate}))
+    endpoint = None if accelerate else (getattr(settings, 'MINIO_PUBLIC_ENDPOINT', None) or settings.MINIO_ENDPOINT or f'https://s3.{settings.MINIO_REGION}.amazonaws.com')
+    key = (accelerate, endpoint, settings.MINIO_ACCESS_KEY, settings.MINIO_REGION)
+    if key not in _signers:
+        s3 = {'use_accelerate_endpoint': True} if accelerate else ({'addressing_style': 'virtual'} if endpoint.endswith('.amazonaws.com') else {})
+        _signers[key] = boto3.client('s3', endpoint_url=endpoint, aws_access_key_id=settings.MINIO_ACCESS_KEY, aws_secret_access_key=settings.MINIO_SECRET_KEY,
+                                     region_name=settings.MINIO_REGION, config=Config(signature_version='s3v4', s3=s3))
+    return _signers[key]
+
+
+def _parallel(fn, items):
+    """fn over items, S3_THREADS at a time (for S3 calls only: fn must not use the database)."""
+    if len(items) <= 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(S3_THREADS, len(items))) as pool:
+        return list(pool.map(fn, items))
 
 
 def _delete_objects(photo):
@@ -54,26 +72,42 @@ def _delete_objects(photo):
         client.delete_object(Bucket=settings.MINIO_BUCKET, Key=key)
 
 
-def part_urls(photo, numbers):
-    signer = _signer()
+def part_urls(photo, numbers, signer=None):
+    signer = signer or _signer()
     return [{'number': n, 'url': signer.generate_presigned_url('upload_part', ExpiresIn=URL_EXPIRY, Params={
         'Bucket': settings.MINIO_BUCKET, 'Key': photo.object_key, 'UploadId': photo.upload_id, 'PartNumber': n})} for n in numbers]
 
 
-def start_upload(user, content_type, size, memory=None, location=None):
-    """A new photo/video in 'uploading', with the presigned URLs for its parts: (photo, parts)."""
-    couple = couple_for(user)
+def _check(content_type, size):
     if content_type not in TYPES:
         raise ValidationError('Chỉ hỗ trợ ảnh JPEG, PNG, WebP, HEIC/HEIF và video MP4, MOV, WebM.')
     kind = content_type.split('/')[0]
     if not 0 < size <= MAX_MB[kind] * 1024 * 1024:
         raise ValidationError(f'Chọn {"video" if kind == "video" else "ảnh"} tối đa {MAX_MB[kind]} MB.')
+
+
+def start_uploads(user, files):
+    """Start several uploads at once. files: [{content_type, size, memory?, location?}], all checked first.
+    Returns [(photo, parts)] in the same order."""
+    couple = couple_for(user)
+    if not 0 < len(files) <= MAX_BATCH:
+        raise ValidationError(f'Tải lên tối đa {MAX_BATCH} tệp một lần.')
+    for f in files:
+        _check(f['content_type'], f['size'])
     cleanup_abandoned(couple)
-    key = f'media/c{couple.pk}/p/{uuid.uuid4().hex}.{TYPES[content_type]}'
-    upload = storage().create_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=key, ContentType=content_type)
-    photo = Photo.objects.create(memory=memory, uploaded_by=user, object_key=key, content_type=content_type, status='uploading',
-                                 upload_id=upload['UploadId'], variant_ext='webp', **(location or {}))
-    return photo, part_urls(photo, range(1, math.ceil(size / PART_SIZE) + 1))
+    keys = [f'media/c{couple.pk}/p/{uuid.uuid4().hex}.{TYPES[f["content_type"]]}' for f in files]
+    client = storage()
+    upload_ids = _parallel(lambda kf: client.create_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=kf[0], ContentType=kf[1]['content_type'])['UploadId'], list(zip(keys, files)))
+    photos = Photo.objects.bulk_create([
+        Photo(memory=f.get('memory'), uploaded_by=user, object_key=key, content_type=f['content_type'], status='uploading', upload_id=upload_id, variant_ext='webp', **(f.get('location') or {}))
+        for f, key, upload_id in zip(files, keys, upload_ids)])
+    signer = _signer()
+    return [(photo, part_urls(photo, range(1, math.ceil(f['size'] / PART_SIZE) + 1), signer)) for photo, f in zip(photos, files)]
+
+
+def start_upload(user, content_type, size, memory=None, location=None):
+    """A new photo/video in 'uploading', with the presigned URLs for its parts: (photo, parts)."""
+    return start_uploads(user, [{'content_type': content_type, 'size': size, 'memory': memory, 'location': location}])[0]
 
 
 def _looks_like(content_type, head):
@@ -90,35 +124,68 @@ def _looks_like(content_type, head):
     return head[4:8] == b'ftyp' and head[8:12] in IMAGE_BRANDS  # HEIC/HEIF
 
 
-def complete_upload(photo, parts):
-    """Finish the multipart upload from the parts' ETags ([{number, etag}]). Videos are ready; images go to
-    'processing' until their WebP copies exist."""
-    if photo.status != 'uploading':
-        raise ValidationError('Tệp này đã tải lên xong rồi.')
-    try:
-        parts = sorted(({'PartNumber': int(p['number']), 'ETag': str(p['etag'])} for p in parts), key=lambda p: p['PartNumber'])
-    except (KeyError, TypeError, ValueError):
-        raise ValidationError('Danh sách phần tải lên không hợp lệ.')
+BAD_FILE = 'Tệp không đúng định dạng hoặc quá lớn.'
+
+
+def _finish_on_s3(item):
+    """The S3 side of completing one upload (runs in a thread): None if fine, else the error to show."""
+    photo, parts = item
     client = storage()
     try:
         client.complete_multipart_upload(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, UploadId=photo.upload_id, MultipartUpload={'Parts': parts})
     except ClientError as error:
         logger.warning('Complete failed for %s: %s', photo.object_key, error)
-        raise ValidationError('Tải lên chưa xong, thử lại nhé.')
+        return 'Tải lên chưa xong, thử lại nhé.'
     head = client.get_object(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, Range='bytes=0-31')
     size = int(head.get('ContentRange', '/0').rsplit('/', 1)[-1] or 0)
     kind = photo.content_type.split('/')[0]
     if size > MAX_MB[kind] * 1024 * 1024 or not _looks_like(photo.content_type, head['Body'].read()):
         logger.warning('Upload rejected: %s (%s, %s bytes)', photo.object_key, photo.content_type, size)
         _delete_objects(photo)
-        photo.delete()
-        raise ValidationError('Tệp không đúng định dạng hoặc quá lớn.')
-    photo.upload_id = ''
-    photo.status = 'ready' if kind == 'video' else 'processing'
-    photo.save(update_fields=['upload_id', 'status'])
-    if photo.status == 'processing' and settings.MEDIA_PROCESSING == 'inline':
-        process_inline(photo)
-    return photo
+        return BAD_FILE
+    return None
+
+
+def complete_uploads(items):
+    """Finish several uploads: items [(photo, parts [{number, etag}])]. Each succeeds or fails on its own; returns
+    [(photo or None, error or None)] in order. Videos are ready; images go to 'processing' until their WebP
+    copies exist."""
+    checked = []
+    for photo, parts in items:
+        if photo.status != 'uploading':
+            checked.append((photo, None, 'Tệp này đã tải lên xong rồi.'))
+            continue
+        try:
+            parts = sorted(({'PartNumber': int(p['number']), 'ETag': str(p['etag'])} for p in parts), key=lambda p: p['PartNumber'])
+        except (KeyError, TypeError, ValueError):
+            checked.append((photo, None, 'Danh sách phần tải lên không hợp lệ.'))
+            continue
+        checked.append((photo, parts, None))
+    todo = [(photo, parts) for photo, parts, error in checked if not error]
+    s3_errors = dict(zip((photo.pk for photo, _ in todo), _parallel(_finish_on_s3, todo)))
+    results = []
+    for photo, parts, error in checked:
+        error = error or s3_errors.get(photo.pk)
+        if error:
+            if error == BAD_FILE:
+                photo.delete()  # its objects are already gone
+            results.append((None, error))
+            continue
+        photo.upload_id = ''
+        photo.status = 'ready' if photo.content_type.startswith('video/') else 'processing'
+        photo.save(update_fields=['upload_id', 'status'])
+        if photo.status == 'processing' and settings.MEDIA_PROCESSING == 'inline':
+            process_inline(photo)
+        results.append((photo, None))
+    return results
+
+
+def complete_upload(photo, parts):
+    """Finish one upload (see complete_uploads); raises ValidationError if it failed."""
+    done, error = complete_uploads([(photo, parts)])[0]
+    if error:
+        raise ValidationError(error)
+    return done
 
 
 def abort_upload(photo):

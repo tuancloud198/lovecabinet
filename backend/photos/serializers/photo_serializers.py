@@ -159,3 +159,14 @@ class UploadPartSerializer(serializers.Serializer):
 
 class UploadCompleteSerializer(serializers.Serializer):
     parts = UploadPartSerializer(many=True, allow_empty=False, max_length=10000)
+
+
+class UploadBatchSerializer(serializers.Serializer):
+    files = UploadStartSerializer(many=True, allow_empty=False, max_length=30)
+
+class UploadCompleteItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=1)
+    parts = UploadPartSerializer(many=True, allow_empty=False, max_length=10000)
+
+class UploadCompleteBatchSerializer(serializers.Serializer):
+    uploads = UploadCompleteItemSerializer(many=True, allow_empty=False, max_length=30)

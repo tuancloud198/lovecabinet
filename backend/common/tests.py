@@ -15,7 +15,7 @@ from couples.models import Membership
 from couple_invitations.models import Invitation
 from cabinets.models import Cabinet
 from jars.models import Jar
-from memories.models import Memory
+from memories.models import Comment, Memory, Reaction
 from photos.models import Photo
 
 class WorkflowTests(APITestCase):
@@ -641,6 +641,25 @@ class WorkflowTests(APITestCase):
         self.assertIn(self.client.patch(f'/api/jars/{jar.pk}/', {'name': 'Hacked'}, format='json').status_code, (400, 404))  # not their jar
         jar.refresh_from_db()
         self.assertEqual(jar.name, 'Mém nhém chúi')
+    def test_memory_list_query_count_does_not_grow(self):
+        # The memory list loads photos, comments and reactions up front: a fixed number of queries, however many memories.
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        memory = self.setup_memory()
+        def count():
+            with CaptureQueriesContext(connection) as ctx:
+                self.assertEqual(self.client.get('/api/memories/').status_code, 200)
+            return len(ctx)
+        def add(n):
+            for i in range(n):
+                m = Memory.objects.create(jar=memory.jar, author=self.alice, title=str(i), date='2026-11-01')
+                Comment.objects.create(memory=m, author=self.bob, text='hi')
+                Reaction.objects.create(memory=m, author=self.bob)
+        add(1)
+        before = count()
+        add(10)
+        self.assertEqual(count(), before)
+        self.assertEqual(self.client.get('/api/memories/').data[0]['liked'] in (True, False), True)
     def test_pick_pet_mood(self):
         self.pair()
         couple_id = Membership.objects.get(user=self.alice).couple_id
@@ -811,6 +830,44 @@ class DirectUploadTests(APITestCase):
         self.client.patch(f'/api/memories/{memory.pk}/', {'jar': other_jar.pk}, format='json')
         self.assertEqual(sorted(before), sorted(Photo.objects.filter(memory=memory).values_list('object_key', flat=True)))
         storage.return_value.copy_object.assert_not_called()
+
+    @patch('photos.uploads.storage')
+    def test_batch_start_and_complete(self, storage):
+        objects = {}
+        storage.return_value = s3 = fake_s3(objects)
+        response = self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': 1000, 'latitude': 21.0, 'longitude': 105.8, 'place': 'Hà Nội'}] + [{'content_type': 'image/jpeg', 'size': 1000}] * 19 + [{'content_type': 'video/mp4', 'size': 20 * 1024 * 1024}]}, format='json')
+        self.assertEqual(response.status_code, 201)
+        uploads = response.data['uploads']
+        self.assertEqual((len(uploads), [len(u['parts']) for u in uploads][-1], s3.create_multipart_upload.call_count), (21, 3, 21))  # 20 MB video = 3 parts
+        photos = {p.pk: p for p in Photo.objects.all()}
+        self.assertEqual((photos[uploads[0]['id']].place, photos[uploads[1]['id']].latitude), ('Hà Nội', None))
+        for u in uploads[:-2]:  # 19 good photos
+            objects[photos[u['id']].object_key] = jpeg_bytes((300, 200))
+        objects[photos[uploads[-2]['id']].object_key] = b'not a photo at all, just text....'  # a bad one
+        objects[photos[uploads[-1]['id']].object_key] = b'\x00\x00\x00\x18ftypisom' + b'\x00' * 40
+        body = {'uploads': [{'id': u['id'], 'parts': [{'number': p['number'], 'etag': f'e{p["number"]}'} for p in u['parts']]} for u in uploads] + [{'id': 999999, 'parts': [{'number': 1, 'etag': 'x'}]}]}
+        results = self.client.post('/api/uploads/complete/', body, format='json').data['results']
+        self.assertEqual(len(results), 22)
+        self.assertEqual(sum('photo' in r for r in results), 20)  # 19 photos + the video
+        self.assertEqual([r['error'] for r in results if 'error' in r], ['Tệp không đúng định dạng hoặc quá lớn.', 'Không tìm thấy tệp tải lên.'])
+        self.assertEqual(results[-2]['photo']['status'], 'ready')  # the video
+        self.assertEqual(Photo.objects.filter(status='ready').count(), 20)  # inline processing here; the bad one is gone
+        self.assertEqual(self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': 10}] * 31}, format='json').status_code, 400)
+        self.assertEqual(self.client.post('/api/uploads/batch/', {'files': [{'content_type': 'image/jpeg', 'size': 10, 'memory': 999999}]}, format='json').status_code, 400)
+
+    def test_bootstrap_matches_the_separate_lists(self):
+        self.client.force_authenticate(self.alice)
+        Memory.objects.create(jar=self.jar, author=self.alice, title='Một', date='2026-11-01')
+        data = self.client.get('/api/bootstrap/').data
+        for key, path in [('cabinets', 'cabinets/'), ('jars', 'jars/'), ('memories', 'memories/'), ('events', 'events/'), ('quiz', 'quiz-questions/')]:
+            self.assertEqual(data[key], self.client.get(f'/api/{path}').data, key)
+        self.assertEqual(data['couple'], self.client.get('/api/couples/').data[0])
+        self.assertEqual(data['me'], self.client.get('/api/users/me/').data)
+        self.assertEqual(data['shop'], self.client.get('/api/shop/').data)
+        lonely = User.objects.create_user('lonely', password='pw-lonely-123')
+        self.client.force_authenticate(lonely)
+        data = self.client.get('/api/bootstrap/').data
+        self.assertEqual((data['couple'], data['invites']), (None, {'received': [], 'sent': []}))
 
     @patch('photos.uploads.storage')
     def test_abandoned_and_removed_uploads_are_cleaned_up(self, storage):

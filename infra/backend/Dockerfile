@@ -16,4 +16,4 @@ COPY backend/ .
 RUN useradd --uid 10001 --create-home app && chown -R app:app /app
 USER 10001
 EXPOSE 8000
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "3", "--timeout", "90"]
+CMD ["gunicorn", "-c", "gunicorn.conf.py", "config.wsgi:application"]

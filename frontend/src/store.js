@@ -63,17 +63,16 @@ export async function run(action) {
   }
 }
 
+// Everything the app shows, in one request (backend common/bootstrap.py), with the CDN cookies set alongside
+// (mediaAccess: before any <img>/<video> asks for a photo; renewed every few hours).
 export async function load() {
-  state.me = await api('users/me/')
-  const couples = await api('couples/')
-  state.couple = couples[0] || null
+  const [data] = await Promise.all([api('bootstrap/'), mediaAccess()])
+  state.me = data.me
+  state.couple = data.couple
   if (state.couple) {
-    ;[state.cabinets, state.jars, state.memories, state.events, state.quiz, state.shop] = await Promise.all([
-      ...['cabinets/', 'jars/', 'memories/', 'events/', 'quiz-questions/', 'shop/'].map(path => api(path)),
-      mediaAccess(), // CDN cookies before any <img>/<video> asks for a photo
-    ])
+    ;({ cabinets: state.cabinets, jars: state.jars, memories: state.memories, events: state.events, quiz: state.quiz, shop: state.shop } = data)
   } else {
-    state.invites = await api('couple-invitations/')
+    state.invites = data.invites
   }
   watchProcessing()
 }

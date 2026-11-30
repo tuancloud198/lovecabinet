@@ -11,7 +11,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from common.services import couple_for
 from photos.models import Photo
-from photos.serializers.photo_serializers import PhotoSerializer, StageSerializer, UploadCompleteSerializer, UploadSerializer, UploadStartSerializer
+from photos.serializers.photo_serializers import PhotoSerializer, StageSerializer, UploadBatchSerializer, UploadCompleteBatchSerializer, UploadCompleteSerializer, UploadSerializer, UploadStartSerializer
 from photos.services import upload_photo, stage_photo, read_photo, read_range, delete_photo, valid_stream_signature
 class PhotoViewSet(viewsets.GenericViewSet):
     serializer_class = PhotoSerializer
@@ -95,6 +95,44 @@ class UploadViewSet(viewsets.GenericViewSet):
         memory = get_object_or_404(Memory, pk=data['memory'], jar__cabinet__couple=couple_for(request.user)) if data.get('memory') else None
         photo, parts = start_upload(request.user, data['content_type'], data['size'], memory, serializer.location())
         return Response({'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts}, status=201)
+    @action(detail=False, methods=['post'])
+    def batch(self, request):
+        """Start several uploads in one request (a memory's photos): {files: [{content_type, size, memory?, latitude?,
+        longitude?, place?}]} -> {uploads: [{id, part_size, parts}]} in the same order."""
+        from memories.models import Memory
+        from photos.uploads import PART_SIZE, start_uploads
+        serializer = UploadBatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        items = serializer.validated_data['files']
+        wanted = {f['memory'] for f in items if f.get('memory')}
+        memories = {m.pk: m for m in Memory.objects.filter(pk__in=wanted, jar__cabinet__couple=couple_for(request.user))}
+        if len(memories) != len(wanted):
+            raise ValidationError('Không tìm thấy kỷ niệm.')
+        files = []
+        for data in items:
+            location = {} if data.get('latitude') is None else {'latitude': data['latitude'], 'longitude': data['longitude'], 'place': data.get('place', '')}
+            files.append({'content_type': data['content_type'], 'size': data['size'], 'memory': memories.get(data.get('memory')), 'location': location})
+        started = start_uploads(request.user, files)
+        return Response({'uploads': [{'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts} for photo, parts in started]}, status=201)
+    @action(detail=False, methods=['post'], url_path='complete')
+    def complete_many(self, request):
+        """Finish several uploads: {uploads: [{id, parts: [{number, etag}]}]} -> {results: [{id, photo} | {id, error}]}.
+        Each one succeeds or fails on its own."""
+        from photos.uploads import complete_uploads
+        serializer = UploadCompleteBatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        items = serializer.validated_data['uploads']
+        photos = {p.pk: p for p in self.get_queryset().filter(pk__in=[i['id'] for i in items])}
+        known = [(photos[i['id']], i['parts']) for i in items if i['id'] in photos]
+        done = iter(complete_uploads(known))
+        results = []
+        for item in items:
+            if item['id'] not in photos:
+                results.append({'id': item['id'], 'error': 'Không tìm thấy tệp tải lên.'})
+                continue
+            photo, error = next(done)
+            results.append({'id': item['id'], 'error': error} if error else {'id': item['id'], 'photo': PhotoSerializer(photo).data})
+        return Response({'results': results})
     @action(detail=True, methods=['post'])
     def parts(self, request, pk=None):
         """Fresh URLs for some parts (the earlier ones expired during a long upload)."""
