@@ -68,6 +68,12 @@ class PhotoSerializer(serializers.ModelSerializer):
         model = Photo
         fields = ['id', 'memory', 'url', 'thumb_url', 'display_url', 'full_url', 'kind', 'status', 'content_type', 'stream_url', 'latitude', 'longitude', 'place']
 
+class PhotoCompactSerializer(PhotoSerializer):
+    """In memory lists (?compact=1): what lists, the map and replay show. The original's URL and the full-size
+    copy come with the memory alone (GET /api/memories/<id>/, used by the full-screen viewer)."""
+    class Meta(PhotoSerializer.Meta):
+        fields = [f for f in PhotoSerializer.Meta.fields if f not in ('memory', 'url', 'full_url')]
+
 def heif_to_jpeg(upload):
     """Most browsers can't display HEIC/HEIF, so store those photos as JPEG instead."""
     upload.seek(0)

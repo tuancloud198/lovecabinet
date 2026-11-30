@@ -12,13 +12,16 @@ import PrivatePhoto from '@/components/PrivatePhoto.vue'
 import ReplayPlayer from '@/components/ReplayPlayer.vue'
 import ReplayRangeSheet from '@/components/ReplayRangeSheet.vue'
 import { coverPhoto, thumbOf } from '@/photos.js'
+import { useMemories } from '@/memories.js'
 import EmojiIcon from '@/components/EmojiIcon.vue'
 
 const WEEKDAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
 const today = isoDate()
 const month = ref(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
 const eventsByDay = computed(() => state.events.reduce((byDay, e) => ((byDay[e.date] ||= []).push(e), byDay), {}))
-const memoriesByDay = computed(() => state.memories.reduce((byDay, m) => ((byDay[m.date] ||= []).push(m), byDay), {}))
+// Only the shown month's memories are loaded (and reloaded after every load()).
+const { memories: monthMemories } = useMemories(() => ({ from: isoDate(month.value), to: isoDate(new Date(month.value.getFullYear(), month.value.getMonth() + 1, 0)) }))
+const memoriesByDay = computed(() => monthMemories.value.reduce((byDay, m) => ((byDay[m.date] ||= []).push(m), byDay), {}))
 // Our anniversaries (from the couple's dates) shown like events, but not deletable.
 const monthEnd = computed(() => isoDate(new Date(month.value.getFullYear(), month.value.getMonth() + 1, 0)))
 const annivByDay = computed(() => anniversaries(state.couple, isoDate(month.value), monthEnd.value).reduce((byDay, a) => ((byDay[a.date] ||= []).push(a), byDay), {}))
@@ -101,7 +104,7 @@ const countdown = d => { const n = daysUntil(d); return n === 0 ? 'Hôm nay' : `
         </template>
       </div>
     </section>
-    <button v-if="state.memories.length" class="btn outline block replay-entry" @click="choosingRange = true"><Play :size="18" fill="currentColor" /> Xem lại theo khoảng ngày</button>
+    <button v-if="state.couple.memory_count" class="btn outline block replay-entry" @click="choosingRange = true"><Play :size="18" fill="currentColor" /> Xem lại theo khoảng ngày</button>
 
     <section class="sheet-section">
       <h2 class="section-title">Sự kiện sắp tới</h2>

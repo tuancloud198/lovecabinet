@@ -19,11 +19,8 @@ import ReplayRangeSheet from '@/components/ReplayRangeSheet.vue'
 const JAR_COLORS = ['#F6C9C4', '#BFD7EA', '#F3D9A4', '#CFE3CF', '#E3D3EE']
 // A couple has one cabinet (Tủ): show every jar in it.
 const jars = computed(() => state.jars)
-const memoriesIn = jar => state.memories.filter(m => m.jar === jar.id)
-const emojisIn = jar => {
-  const emojis = memoriesIn(jar).map(m => m.emoji)
-  return emojis.length ? emojis : [jar.emoji]
-}
+// Each jar comes with its memory count and latest emojis (the app doesn't load every memory).
+const emojisIn = jar => (jar.emojis?.length ? jar.emojis : [jar.emoji])
 
 // Notifications: what the partner added recently (memories and comments).
 const SEEN_KEY = 'notifications-seen'
@@ -32,9 +29,12 @@ const seen = ref(readSeen())
 const notifications = computed(() => {
   const pid = partner.value?.id
   const items = []
-  for (const m of state.memories) {
-    if (m.author === pid) items.push({ key: 'm' + m.id, memory: m, at: m.created_at, title: 'Có kỷ niệm mới', text: `${m.author_name} vừa lưu "${m.title}".`, icon: Heart })
-    for (const c of m.comments) if (c.author === pid) items.push({ key: 'c' + c.id, memory: m, at: c.created_at, title: 'Lời nhắn mới', text: `${c.author_name}: ${c.text}`, icon: MessageCircle })
+  // The latest memories and comments come with the app's data (bootstrap)
+  for (const m of state.recentMemories) {
+    if (m.author === pid) items.push({ key: 'm' + m.id, memoryId: m.id, at: m.created_at, title: 'Có kỷ niệm mới', text: `${m.author_name} vừa lưu "${m.title}".`, icon: Heart })
+  }
+  for (const c of state.recentComments) {
+    if (c.author === pid) items.push({ key: 'c' + c.id, memoryId: c.memory, at: c.created_at, title: 'Lời nhắn mới', text: `${c.author_name}: ${c.text}`, icon: MessageCircle })
   }
   return items.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20)
 })
@@ -85,7 +85,7 @@ function saveJar() {
     </div>
     <LoveCounter />
     <DailyPoints />
-    <div v-if="state.memories.length" class="cabinet-actions">
+    <div v-if="state.couple.memory_count" class="cabinet-actions">
       <button class="chip replay-chip" @click="choosingRange = true"><Play :size="14" fill="currentColor" /> Xem lại kỷ niệm</button>
       <button class="chip replay-chip" @click="navigate('map')"><MapIcon :size="14" /> Bản đồ</button>
     </div>
@@ -102,7 +102,7 @@ function saveJar() {
       <div v-else class="shelf-grid">
         <button v-for="jar in jars" :key="jar.id" class="shelf-cell" @click="navigate('jar', { id: jar.id })">
           <JarArt :color="jar.color" :emojis="emojisIn(jar)" />
-          <span class="jar-label"><strong>{{ jar.name }}</strong><small>{{ memoriesIn(jar).length }} kỷ niệm</small></span>
+          <span class="jar-label"><strong>{{ jar.name }}</strong><small>{{ jar.memory_count }} kỷ niệm</small></span>
         </button>
         <button class="shelf-cell new-jar" @click="startJar">
           <span class="new-jar-slot"><Plus :size="28" /></span>
@@ -126,7 +126,7 @@ function saveJar() {
 
     <BottomSheet v-if="showNotifications" title="Thông báo" @close="showNotifications = false">
       <p v-if="!notifications.length" class="muted center">Chưa có gì mới từ người ấy.</p>
-      <button v-for="n in notifications" :key="n.key" class="notification" @click="showNotifications = false; navigate('memory', { id: n.memory.id })">
+      <button v-for="n in notifications" :key="n.key" class="notification" @click="showNotifications = false; navigate('memory', { id: n.memoryId })">
         <span class="row-icon"><component :is="n.icon" :size="18" /></span>
         <span class="row-text"><strong>{{ n.title }}</strong><small>{{ n.text }}</small></span>
         <small class="muted">{{ timeAgo(n.at) }}</small>

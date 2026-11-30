@@ -14,12 +14,15 @@ import AppHeader from '@/components/AppHeader.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import ReplayPlayer from '@/components/ReplayPlayer.vue'
 import EmojiIcon from '@/components/EmojiIcon.vue'
+import { useMemories } from '@/memories.js'
 
 const props = defineProps({ focus: Number }) // a memory to center on (from its page)
 const jar = ref(null) // filter: null = every jar
-const allPoints = computed(() => mediaPoints(state.memories))
+// Only memories with a place (or a photo with one) are loaded for the map.
+const { memories: located, loaded } = useMemories(() => ({ located: 1 }))
+const allPoints = computed(() => mediaPoints(located.value))
 const points = computed(() => allPoints.value.filter(p => jar.value == null || p.memory.jar === jar.value))
-const unpinned = computed(() => state.memories.length - new Set(allPoints.value.map(p => p.memory.id)).size)
+const unpinned = computed(() => (loaded.value ? Math.max(0, (state.couple?.memory_count || 0) - new Set(allPoints.value.map(p => p.memory.id)).size) : 0))
 const jars = computed(() => state.jars.filter(j => allPoints.value.some(p => p.memory.jar === j.id)))
 
 // One marker per spot (~10 m).
@@ -84,14 +87,18 @@ function draw(fit) {
   if (!fit) return
   const focused = points.value.filter(p => p.memory.id === props.focus).map(p => [p.latitude, p.longitude])
   const all = focused.length ? focused : spots.value.map(s => [s.latitude, s.longitude])
-  if (all.length) map.fitBounds(all, { padding: [48, 48], maxZoom: focused.length ? 16 : 15 })
-  else map.setView(VIETNAM.center, VIETNAM.zoom)
+  if (all.length) {
+    map.fitBounds(all, { padding: [48, 48], maxZoom: focused.length ? 16 : 15 })
+    fitted = true
+  } else map.setView(VIETNAM.center, VIETNAM.zoom)
 }
-// Redraw when the filter changes (and re-fit) or the data changes (partner's edits, background refresh).
+// Redraw when the filter changes (and re-fit) or the data changes (partner's edits, background refresh). The
+// places load after the map opens: the first time there are some, fit them too.
 let drawnJar = null
+let fitted = false
 watch(spots, () => {
   if (!map) return
-  draw(jar.value !== drawnJar)
+  draw(jar.value !== drawnJar || !fitted)
   drawnJar = jar.value
 })
 

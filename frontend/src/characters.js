@@ -33,12 +33,12 @@ const MOODS = [
 ]
 
 /** Pet growth: one level per 100 points (10 memories); stages at 300 and 600 points. */
-export function petStatus(memories, earned = 0) {
-  const count = earned // couple.points_earned: memories and quiz answers (memories also set the mood below)
+/** lastMemoryAt: when the latest memory was added (couple.last_memory_at; sets the mood); earned: couple.points_earned. */
+export function petStatus(lastMemoryAt, earned = 0) {
+  const count = earned // memories and quiz answers
   const stageIndex = STAGES.findLastIndex(stage => count >= stage.min)
   const next = STAGES[stageIndex + 1]
-  const latest = memories.reduce((max, m) => (m.created_at > max ? m.created_at : max), '')
-  const days = latest ? Math.floor((Date.now() - new Date(latest)) / 86400000) : Infinity
+  const days = lastMemoryAt ? Math.floor((Date.now() - new Date(lastMemoryAt)) / 86400000) : Infinity
   return {
     count,
     level: Math.floor(count / LEVEL_POINTS) + 1,

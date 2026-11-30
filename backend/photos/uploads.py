@@ -163,20 +163,24 @@ def complete_uploads(items):
         checked.append((photo, parts, None))
     todo = [(photo, parts) for photo, parts, error in checked if not error]
     s3_errors = dict(zip((photo.pk for photo, _ in todo), _parallel(_finish_on_s3, todo)))
-    results = []
+    results, finished, bad = [], [], []
     for photo, parts, error in checked:
         error = error or s3_errors.get(photo.pk)
         if error:
             if error == BAD_FILE:
-                photo.delete()  # its objects are already gone
+                bad.append(photo.pk)  # its objects are already gone
             results.append((None, error))
             continue
         photo.upload_id = ''
         photo.status = 'ready' if photo.content_type.startswith('video/') else 'processing'
-        photo.save(update_fields=['upload_id', 'status'])
-        if photo.status == 'processing' and settings.MEDIA_PROCESSING == 'inline':
-            process_inline(photo)
+        finished.append(photo)
         results.append((photo, None))
+    Photo.objects.filter(pk__in=bad).delete()
+    Photo.objects.bulk_update(finished, ['upload_id', 'status'])  # one UPDATE for all of them
+    if settings.MEDIA_PROCESSING == 'inline':
+        for photo in finished:
+            if photo.status == 'processing':
+                process_inline(photo)
     return results
 
 

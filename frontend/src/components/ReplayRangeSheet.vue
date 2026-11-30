@@ -7,6 +7,7 @@ import { Play } from 'lucide-vue-next'
 import { isoDate } from '@/format.js'
 import { placeGroups } from '@/location.js'
 import { state } from '@/store.js'
+import { useMemories } from '@/memories.js'
 import BottomSheet from '@/components/BottomSheet.vue'
 
 const props = defineProps({ from: String, to: String })
@@ -14,9 +15,9 @@ const emit = defineEmits(['start', 'close'])
 
 const today = isoDate()
 const now = new Date()
-const dates = computed(() => state.memories.map(m => m.date).sort())
-const first = computed(() => dates.value[0] ?? today)
-const last = computed(() => (dates.value.at(-1) > today ? dates.value.at(-1) : today))
+// The couple's first/last memory day come with its data; the memories themselves are loaded for the range.
+const first = computed(() => state.couple?.first_memory_date ?? today)
+const last = computed(() => (state.couple?.last_memory_date > today ? state.couple.last_memory_date : today))
 const daysAgo = n => isoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n))
 const presets = computed(() => [
   { label: '7 ngày qua', from: daysAgo(6), to: today },
@@ -26,11 +27,13 @@ const presets = computed(() => [
 ])
 const range = ref({ from: props.from || first.value, to: props.to || last.value })
 const valid = computed(() => range.value.from && range.value.to && range.value.from <= range.value.to)
-const places = computed(() => placeGroups(state.memories))
+const { memories: located } = useMemories(() => ({ located: 1 })) // the places to pick from
+const places = computed(() => placeGroups(located.value))
 const place = ref('') // a place group's key; '' = everywhere
 const group = computed(() => places.value.find(g => g.key === place.value) || null)
 const inPlace = computed(() => (group.value ? new Set(group.value.memories.map(m => m.id)) : null))
-const selected = computed(() => (valid.value ? state.memories.filter(m => m.date >= range.value.from && m.date <= range.value.to && (!inPlace.value || inPlace.value.has(m.id))) : []))
+const { memories: inRange } = useMemories(() => (valid.value ? { from: range.value.from, to: range.value.to } : null))
+const selected = computed(() => (valid.value ? inRange.value.filter(m => !inPlace.value || inPlace.value.has(m.id)) : []))
 const isPreset = p => p.from === range.value.from && p.to === range.value.to
 </script>
 

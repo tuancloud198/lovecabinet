@@ -10,7 +10,9 @@ export const state = reactive({
   couple: null,
   cabinets: [],
   jars: [],
-  memories: [],
+  recentMemories: [], // the latest memories added (bootstrap): notifications; screens load their own (memories.js)
+  recentComments: [], // the couple's latest comments (bootstrap), for notifications
+  version: 0, // bumped by every load(): screens reload their memories
   events: [],
   /** Couple quiz questions (both partners'), newest first. */
   quiz: [],
@@ -63,36 +65,21 @@ export async function run(action) {
   }
 }
 
-// Everything the app shows, in one request (backend common/bootstrap.py), with the CDN cookies set alongside
-// (mediaAccess: before any <img>/<video> asks for a photo; renewed every few hours).
+// The couple's data in one request (backend common/bootstrap.py), with the CDN cookies set alongside
+// (mediaAccess: before any <img>/<video> asks for a photo; renewed every few hours). Memories aren't all
+// loaded: each screen fetches what it shows (memories.js) and refreshes when `version` changes.
 export async function load() {
-  const [data] = await Promise.all([api('bootstrap/'), mediaAccess()])
+  const [data] = await Promise.all([api('bootstrap/?memories=recent'), mediaAccess()])
   state.me = data.me
   state.couple = data.couple
   if (state.couple) {
-    ;({ cabinets: state.cabinets, jars: state.jars, memories: state.memories, events: state.events, quiz: state.quiz, shop: state.shop } = data)
+    ;({ cabinets: state.cabinets, jars: state.jars, events: state.events, quiz: state.quiz, shop: state.shop } = data)
+    state.recentMemories = data.recent_memories || []
+    state.recentComments = data.recent_comments || []
   } else {
     state.invites = data.invites
   }
-  watchProcessing()
-}
-
-/**
- * New photos are 'processing' for a few seconds while their WebP copies are made (or 'uploading' while a
- * partner's upload is in flight): re-fetch just the memories every few seconds until none is left, for
- * at most about a minute.
- */
-let processingTimer = null
-let processingChecks = 0
-function watchProcessing() {
-  clearTimeout(processingTimer)
-  const waiting = state.couple && (state.memories || []).some(m => m.photos.some(p => p.status === 'processing' || p.status === 'uploading'))
-  if (!waiting) { processingChecks = 0; return }
-  if (processingChecks++ >= 20) return
-  processingTimer = setTimeout(async () => {
-    try { state.memories = await api('memories/') } catch { /* next load() tries again */ }
-    watchProcessing()
-  }, 3000)
+  state.version++
 }
 
 /**
@@ -133,7 +120,7 @@ export async function signIn(token) {
 function signOutLocally() {
   setToken('')
   clearPhotos()
-  Object.assign(state, { token: '', me: null, couple: null, cabinets: [], jars: [], memories: [], events: [], quiz: [], shop: null, preview: null, invites: emptyInvites(), onboarding: '', justPaired: false, view: { name: 'cabinet', params: {} } })
+  Object.assign(state, { token: '', me: null, couple: null, cabinets: [], jars: [], recentMemories: [], recentComments: [], events: [], quiz: [], shop: null, preview: null, invites: emptyInvites(), onboarding: '', justPaired: false, view: { name: 'cabinet', params: {} } })
 }
 
 // Signing out (or in as someone else) in another tab applies here too.

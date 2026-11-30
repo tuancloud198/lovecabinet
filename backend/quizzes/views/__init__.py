@@ -5,7 +5,8 @@ from common.api import ScopedViewSet
 from common.services import couple_for
 from quizzes.models import Question
 from quizzes.serializers.quiz_serializers import QuestionSerializer
-from quizzes.services import answer_question, streaks
+from couples.models import current_streak
+from quizzes.services import answer_question
 
 
 class QuestionViewSet(ScopedViewSet):
@@ -34,5 +35,6 @@ class QuestionViewSet(ScopedViewSet):
             raise ValidationError('Lựa chọn không hợp lệ.')
         answer = answer_question(question, request.user, choice)
         question = self.get_queryset().get(pk=question.pk)
-        current, longest = streaks(question.couple)
+        question.couple.refresh_from_db(fields=['quiz_streak_day', 'quiz_streak_run', 'quiz_streak_best'])
+        current, longest = current_streak(question.couple)
         return Response({'question': self.get_serializer(question).data, 'points': answer.points, 'streak': current, 'max_streak': longest})

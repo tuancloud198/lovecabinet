@@ -158,6 +158,11 @@ class WorkflowTests(APITestCase):
         data = self.client.get(f'/api/memories/{memory.pk}/').data
         self.assertEqual((data['author'], data['comments'][0]['author']), (self.bob.pk, self.alice.pk))
         self.assertIn('created_at', data)
+        self.assertIn('comments', self.client.get('/api/memories/').data[0])  # apps from before: unchanged
+        listed = self.client.get('/api/memories/?compact=1').data[0]  # the compact list only counts comments
+        self.assertEqual(('comments' in listed, listed['comment_count'], data['comment_count']), (False, 1, 1))
+        recent = self.client.get('/api/bootstrap/').data['recent_comments']
+        self.assertEqual((recent[0]['text'], recent[0]['memory'], recent[0]['author_name']), ('Đẹp quá!', memory.pk, 'Alice'))
     def test_other_couple_cannot_read_write_or_move_memory(self):
         memory = self.setup_memory()
         third = User.objects.create_user(username='third', password='Str0ng-pass!')
@@ -498,8 +503,12 @@ class WorkflowTests(APITestCase):
         def answered(days_ago):
             question = Question.objects.create(couple=couple, author=self.alice, text='?', choices=['a', 'b'], correct=0)
             Answer.objects.create(question=question, user=self.bob, choice=0, answered_on=today - timedelta(days=days_ago))
+        couple.refresh_from_db()
+        self.assertEqual((couple.quiz_streak_run, couple.quiz_streak_best, couple.quiz_streak_day), (1, 1, today))  # stored as answered
         for days_ago in (1, 2, 5, 6, 7, 8):  # plus today's answer above
             answered(days_ago)
+        from quizzes.services import recompute_streak
+        recompute_streak(couple)  # answers made directly above: rebuild the stored streak from them
         self.assertEqual(streaks(couple), (3, 4))
         self.assertEqual(streaks(couple, today + timedelta(days=1)), (3, 4))  # still alive until the day ends
         self.assertEqual(streaks(couple, today + timedelta(days=2)), (0, 4))
@@ -660,6 +669,63 @@ class WorkflowTests(APITestCase):
         add(10)
         self.assertEqual(count(), before)
         self.assertEqual(self.client.get('/api/memories/').data[0]['liked'] in (True, False), True)
+    def test_stored_streak_rules(self):
+        from datetime import date
+        from couples.models import Couple, current_streak
+        from quizzes.services import extend_streak
+        self.pair()
+        couple = Couple.objects.get()
+        for day in (date(2026, 11, 1), date(2026, 11, 2), date(2026, 11, 2), date(2026, 11, 3)):  # same day twice counts once
+            extend_streak(couple.pk, day)
+        couple.refresh_from_db()
+        self.assertEqual(current_streak(couple, date(2026, 11, 4)), (3, 3))  # alive through the next day
+        self.assertEqual(current_streak(couple, date(2026, 11, 5)), (0, 3))
+        extend_streak(couple.pk, date(2026, 11, 6))  # after a gap: starts over, the record stays
+        couple.refresh_from_db()
+        self.assertEqual(current_streak(couple, date(2026, 11, 6)), (1, 3))
+    def test_json_responses_and_request_cache(self):
+        self.client.force_authenticate(None)
+        response = self.client.post('/api/auth/register/', {}, format='json')  # lazy translated messages
+        self.assertEqual((response.status_code, response['Content-Type']), (400, 'application/json'))
+        self.assertIsInstance(response.json()['username'][0], str)
+        self.pair()  # pairing after an unpaired request: the couple cache is per request, nothing stale
+        self.auth(self.alice)
+        self.assertEqual(self.client.get('/api/bootstrap/').status_code, 200)
+    def test_memory_list_filters_and_compact_shape(self):
+        from couples.models import Couple
+        from jars.models import Jar
+        memory = self.setup_memory()  # 2026-11-15, in jar "Hẹn hò"
+        jar, other_jar = memory.jar, Jar.objects.create(cabinet=memory.jar.cabinet, name='Du lịch', emoji='✈️')
+        old = Memory.objects.create(jar=other_jar, author=self.alice, title='Năm ngoái', date='2025-11-15', emoji='🌲')
+        pinned = Memory.objects.create(jar=jar, author=self.alice, title='Có ghim', date='2026-10-01', latitude=21.0, longitude=105.8, emoji='☕')
+        snap = Memory.objects.create(jar=other_jar, author=self.bob, title='Ảnh có GPS', date='2026-09-01')
+        Photo.objects.create(memory=snap, object_key=f'media/c1/p/{"b" * 32}.jpg', content_type='image/jpeg', latitude=10.7, longitude=106.6)
+        ids = lambda q: [m['id'] for m in self.client.get(f'/api/memories/?compact=1&{q}').data]
+        self.assertEqual(ids(''), [memory.pk, pinned.pk, snap.pk, old.pk])  # newest date first
+        self.assertEqual(ids(f'jar={other_jar.pk}'), [snap.pk, old.pk])
+        self.assertEqual(ids('from=2026-09-15&to=2026-10-31'), [pinned.pk])
+        self.assertEqual(ids('dates=2025-11-15,2024-11-15'), [old.pk])  # on this day
+        self.assertEqual(ids('located=1'), [pinned.pk, snap.pk])
+        self.assertEqual(ids(f'ids={old.pk},{pinned.pk}'), [pinned.pk, old.pk])
+        self.assertEqual(ids('recent=2'), [snap.pk, pinned.pk])  # the latest added
+        self.assertEqual(ids('located=1&limit=1'), [pinned.pk])
+        for bad in ('jar=x', 'from=2026-13-40', 'limit=0', 'recent=999'):
+            self.assertEqual(self.client.get(f'/api/memories/?compact=1&{bad}').status_code, 400, bad)
+        photo = self.client.get(f'/api/memories/?compact=1&ids={snap.pk}').data[0]['photos'][0]
+        self.assertEqual(sorted(set(photo) & {'url', 'full_url', 'memory', 'thumb_url', 'display_url'}), ['display_url', 'thumb_url'])
+        full = self.client.get(f'/api/memories/{snap.pk}/').data['photos'][0]  # the memory alone has everything
+        self.assertTrue({'url', 'full_url'} <= set(full))
+        couple = self.client.get('/api/couples/').json()[0]  # as sent (dates as text)
+        self.assertEqual((couple['memory_count'], couple['first_memory_date'], couple['last_memory_date']), (4, '2025-11-15', '2026-11-15'))
+        self.assertIsNotNone(couple['last_memory_at'])
+        jars = {j['id']: j for j in self.client.get('/api/jars/').data}
+        self.assertEqual((jars[jar.pk]['memory_count'], jars[jar.pk]['emojis']), (2, [memory.emoji, '☕']))
+        self.assertEqual((jars[other_jar.pk]['memory_count'], jars[other_jar.pk]['emojis']), (2, ['❤️', '🌲']))
+        boot = self.client.get('/api/bootstrap/?memories=recent').data
+        self.assertNotIn('memories', boot)
+        self.assertEqual([m['id'] for m in boot['recent_memories']], [snap.pk, pinned.pk, old.pk, memory.pk])
+        self.assertNotIn('comments', boot['recent_memories'][0])
+        self.assertEqual(len(self.client.get('/api/bootstrap/').data['memories']), 4)  # apps from before
     def test_pick_pet_mood(self):
         self.pair()
         couple_id = Membership.objects.get(user=self.alice).couple_id

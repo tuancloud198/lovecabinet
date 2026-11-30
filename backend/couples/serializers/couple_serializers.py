@@ -5,6 +5,9 @@ from couples.models import Couple
 class CoupleSerializer(serializers.ModelSerializer):
     members = serializers.SerializerMethodField()
     memory_count = serializers.SerializerMethodField()
+    first_memory_date = serializers.SerializerMethodField()
+    last_memory_date = serializers.SerializerMethodField()
+    last_memory_at = serializers.SerializerMethodField()
     quiz_streak = serializers.SerializerMethodField()
     quiz_max_streak = serializers.SerializerMethodField()
     points_today = serializers.SerializerMethodField()  # earned today, towards daily_points_limit
@@ -25,10 +28,8 @@ class CoupleSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Ngày yêu nhau phải sau ngày gặp nhau.')
         return attrs
     def _streaks(self, obj):
-        if not hasattr(obj, '_streaks'):
-            from quizzes.services import streaks
-            obj._streaks = streaks(obj)
-        return obj._streaks
+        from couples.models import current_streak
+        return current_streak(obj)
     def _today_points(self, obj):
         if not hasattr(obj, '_today_points'):
             from couples.points import today_points
@@ -44,10 +45,22 @@ class CoupleSerializer(serializers.ModelSerializer):
         return self._streaks(obj)[1]
     def get_members(self, obj):
         return UserSerializer([m.user for m in obj.memberships.select_related('user')], many=True).data
+    def _memory_stats(self, obj):
+        """Count, first/last day and the latest addition, in one query (the app no longer loads every memory)."""
+        if not hasattr(obj, '_memory_stats'):
+            from django.db.models import Count, Max, Min
+            from memories.models import Memory
+            obj._memory_stats = Memory.objects.filter(jar__cabinet__couple=obj).aggregate(count=Count('id'), first=Min('date'), last=Max('date'), last_added=Max('created_at'))
+        return obj._memory_stats
     def get_memory_count(self, obj):
-        from memories.models import Memory
-        return Memory.objects.filter(jar__cabinet__couple=obj).count()
+        return self._memory_stats(obj)['count']
+    def get_first_memory_date(self, obj):
+        return self._memory_stats(obj)['first']
+    def get_last_memory_date(self, obj):
+        return self._memory_stats(obj)['last']
+    def get_last_memory_at(self, obj):  # the pet's mood
+        return self._memory_stats(obj)['last_added']
     class Meta:
         model = Couple
-        fields = ['id', 'name', 'met_on', 'dating_since', 'pet_name', 'pet_type', 'pet_mood', 'points_earned', 'points_spent', 'points_today', 'daily_points_limit', 'quiz_streak', 'quiz_max_streak', 'members', 'memory_count']
+        fields = ['id', 'name', 'met_on', 'dating_since', 'pet_name', 'pet_type', 'pet_mood', 'points_earned', 'points_spent', 'points_today', 'daily_points_limit', 'quiz_streak', 'quiz_max_streak', 'members', 'memory_count', 'first_memory_date', 'last_memory_date', 'last_memory_at']
         read_only_fields = ['points_earned', 'points_spent']

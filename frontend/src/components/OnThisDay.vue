@@ -5,6 +5,7 @@ import { ref, computed } from 'vue'
 import { Play } from 'lucide-vue-next'
 import { displayDate, isoDate } from '@/format.js'
 import { coverPhoto, thumbOf } from '@/photos.js'
+import { useMemories } from '@/memories.js'
 import { state, navigate } from '@/store.js'
 import PrivatePhoto from '@/components/PrivatePhoto.vue'
 import ReplayPlayer from '@/components/ReplayPlayer.vue'
@@ -18,19 +19,25 @@ const exact = (year, month, day) => {
   return date.getDate() === day ? isoDate(date) : null
 }
 
-const groups = computed(() => {
-  const byDate = new Map()
-  for (const memory of state.memories) {
-    if (!byDate.has(memory.date)) byDate.set(memory.date, [])
-    byDate.get(memory.date).push(memory)
-  }
-  const oldest = Math.min(...state.memories.map(memory => Number(memory.date.slice(0, 4))), y)
-  const candidates = [
+// The dates worth looking at, back to the couple's first memory; only those memories are loaded.
+const candidates = computed(() => {
+  const first = state.couple?.first_memory_date
+  const oldest = first ? Math.min(Number(first.slice(0, 4)), y) : y
+  return [
     { label: '1 tuần trước', date: isoDate(new Date(y, m, d - 7)) },
     { label: '1 tháng trước', date: exact(y, m - 1, d) },
     ...Array.from({ length: y - oldest }, (_, i) => ({ label: `${i + 1} năm trước`, date: exact(y - i - 1, m, d) })),
-  ]
-  return candidates
+  ].filter(c => c.date)
+})
+const { memories } = useMemories(() => (state.couple?.memory_count && candidates.value.length ? { dates: candidates.value.map(c => c.date).join(',') } : null))
+
+const groups = computed(() => {
+  const byDate = new Map()
+  for (const memory of memories.value) {
+    if (!byDate.has(memory.date)) byDate.set(memory.date, [])
+    byDate.get(memory.date).push(memory)
+  }
+  return candidates.value
     .filter(c => c.date && byDate.has(c.date))
     .map(c => ({ ...c, memories: byDate.get(c.date).sort((a, b) => a.id - b.id) }))
 })

@@ -21,6 +21,11 @@ class Couple(Timestamped):
     pet_mood = models.CharField(max_length=10, choices=PET_MOODS, blank=True, default='')
     points_earned = models.IntegerField(default=0)  # memories x MEMORY_POINTS + answers x QUIZ_POINTS (a deleted memory takes its points back)
     points_spent = models.PositiveIntegerField(default=0)  # sum of shop purchases; spending never shrinks the pet
+    # Quiz streak, kept up to date as questions are answered (quizzes/services): consecutive days with an answer
+    # by either partner, the run as of quiz_streak_day, and the longest run ever.
+    quiz_streak_day = models.DateField(null=True, blank=True)
+    quiz_streak_run = models.PositiveIntegerField(default=0)
+    quiz_streak_best = models.PositiveIntegerField(default=0)
 
     @property
     def points_balance(self):
@@ -42,3 +47,12 @@ class DailyPoints(models.Model):
 class Membership(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='membership')
     couple = models.ForeignKey(Couple, on_delete=models.CASCADE, related_name='memberships')
+
+
+def current_streak(couple, today=None):
+    """(current, longest): the stored run is still alive through today if the last answer was yesterday."""
+    from datetime import timedelta
+    from django.utils import timezone
+    today = today or timezone.localdate()
+    alive = couple.quiz_streak_day is not None and today - couple.quiz_streak_day <= timedelta(days=1)
+    return (couple.quiz_streak_run if alive else 0), couple.quiz_streak_best

@@ -26,3 +26,4 @@ six==1.17.0
 sqlparse==0.6.1
 typing_extensions==4.16.0
 urllib3==2.8.0
+orjson==3.13.0

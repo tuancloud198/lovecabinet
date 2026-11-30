@@ -5,6 +5,7 @@ import { api } from '@/api.js'
 import { displayDate, timeAgo } from '@/format.js'
 import { hasLocation, namePlaces, photoLocation, placeGroups } from '@/location.js'
 import { displayOf, forgetPhoto, fullOf, isVideo, mediaOf, preload, thumbOf } from '@/photos.js'
+import { useMemory } from '@/memories.js'
 import { uploadAll } from '@/uploads.js'
 import { state, navigate, run, load, toast } from '@/store.js'
 import AppHeader from '@/components/AppHeader.vue'
@@ -18,7 +19,8 @@ import EmojiIcon from '@/components/EmojiIcon.vue'
 import PetLoader from '@/components/PetLoader.vue'
 
 const props = defineProps({ id: Number })
-const memory = computed(() => state.memories.find(m => m.id === props.id))
+// The memory with everything (comments, full photos), reloaded after every load() and while photos process.
+const { memory, refresh } = useMemory(() => props.id)
 const media = computed(() => mediaOf(memory.value)) // oldest first: new items go to the end
 const photo = ref(0)
 const current = computed(() => Math.min(photo.value, Math.max(0, (media.value.length || 1) - 1)))
@@ -34,7 +36,7 @@ const videoState = reactive({}) // photo id -> 'ready' | 'failed'; the pet shows
 const progress = ref(null) // { done, total, part } while adding photos
 const comment = ref('')
 const member = id => state.couple.members.find(m => m.id === id)
-const back = () => navigate('jar', { id: memory.value?.jar })
+const back = () => (memory.value ? navigate('jar', { id: memory.value.jar }) : navigate('cabinet'))
 const editingLocation = ref(false)
 // Every place this memory's photos/videos were taken (or its pin).
 const places = computed(() => placeGroups(memory.value ? [memory.value] : []))
@@ -57,6 +59,7 @@ function send() {
     await api(`memories/${props.id}/comment/`, { method: 'POST', body: { text: comment.value } })
     comment.value = ''
     await load()
+    await refresh()
   })
 }
 function addPhotos(event) {
@@ -78,6 +81,7 @@ function addPhotos(event) {
       await new Promise(resolve => setTimeout(resolve, 700)) // let "5/5 · 100%" be seen
     } finally {
       await load() // show whatever was uploaded, even if a later photo failed
+      await refresh()
     }
     photo.value = media.value.length - 1 // show the newest item
     toast(`Đã thêm ${files.length} ảnh/video${gps ? ' và ghim vị trí từ ảnh' : ''}.`)
@@ -166,4 +170,5 @@ function remove() {
       </form>
     </section>
   </div>
+  <div v-else class="page memory-loading"><AppHeader title="Kỷ niệm" back @back="back" /><PetLoader /></div>
 </template>

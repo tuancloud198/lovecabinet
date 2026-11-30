@@ -690,3 +690,6 @@ main.with-nav { padding-bottom: calc(var(--nav-height) + 24px); }
 /* A small edit button right after a page title (e.g. renaming a jar) */
 .title-edit { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-left: 4px; vertical-align: middle; border-radius: 50%; color: var(--muted); }
 .title-edit:hover, .title-edit:focus-visible { background: var(--primary-light); color: var(--primary); }
+
+/* Memory page while its data loads */
+.memory-loading .pet-loader { height: 50vh; }

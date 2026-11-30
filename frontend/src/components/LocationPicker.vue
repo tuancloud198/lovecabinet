@@ -6,7 +6,7 @@ import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { LocateFixed, Search } from 'lucide-vue-next'
 import { currentLocation, hasLocation, placeName, searchPlaces, VIETNAM } from '@/location.js'
 import { createMap, pinIcon } from '@/map.js'
-import { state } from '@/store.js'
+import { fetchMemories } from '@/memories.js'
 import BottomSheet from '@/components/BottomSheet.vue'
 
 const props = defineProps({ location: Object }) // { latitude, longitude, place } or null
@@ -24,9 +24,12 @@ const element = ref(null)
 let L, map, marker
 
 // Without a pin yet, start around the latest pinned memory (most likely the same area), else Vietnam.
-function startView() {
+async function startView() {
   if (pin.value) return [[pin.value.latitude, pin.value.longitude], 16]
-  const latest = [...state.memories].filter(hasLocation).sort((a, b) => b.date.localeCompare(a.date))[0]
+  let latest = null
+  try {
+    latest = (await fetchMemories({ located: 1, limit: 5 })).find(hasLocation) // pinned itself (not just a photo)
+  } catch { /* offline: start from Vietnam */ }
   return latest ? [[latest.latitude, latest.longitude], 13] : [VIETNAM.center, VIETNAM.zoom]
 }
 
@@ -90,7 +93,7 @@ onMounted(async () => {
     error.value = 'Không tải được bản đồ, kiểm tra mạng nhé.'
     return
   }
-  map.setView(...startView())
+  map.setView(...(await startView()))
   map.on('click', event => setPin(round(event.latlng)))
   if (pin.value) setPin(pin.value, { name: place.value })
   await nextTick()

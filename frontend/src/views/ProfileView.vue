@@ -107,7 +107,7 @@ function save() {
       </div>
       <div class="stats">
         <div v-if="daysTogether(state.couple)"><strong>{{ daysTogether(state.couple) }}</strong><small>ngày bên nhau</small></div>
-        <div><strong>{{ state.memories.length }}</strong><small>kỷ niệm</small></div>
+        <div><strong>{{ state.couple.memory_count }}</strong><small>kỷ niệm</small></div>
         <div><strong>{{ state.jars.length }}</strong><small>hũ</small></div>
         <div><strong>{{ state.events.length }}</strong><small>sự kiện</small></div>
       </div>
