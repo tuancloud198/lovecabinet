@@ -1,0 +1,499 @@
+{
+ "serializer": [
+  {
+   "body": "{}",
+   "errors": {
+    "text": [
+     "This field is required."
+    ],
+    "choices": [
+     "This field is required."
+    ],
+    "correct": [
+     "This field is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu?\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":1}",
+   "ok": {
+    "text": "Màu?",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"  Màu?  \",\"choices\":[\"  Đỏ \",\"Xanh\\u001f\"],\"correct\":\"1\"}",
+   "ok": {
+    "text": "Màu?",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"đỏ\"],\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Các lựa chọn không được trùng nhau."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Straße\",\"STRASSE\"],\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Các lựa chọn không được trùng nhau."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":2}",
+   "errors": {
+    "non_field_errors": [
+     "Hãy chọn đáp án đúng."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":-1}",
+   "errors": {
+    "correct": [
+     "Ensure this value is greater than or equal to 0."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":1.0}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":1.5}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\"1.00 \"}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\" +1 \"}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\"0_1\"}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\"1_\"}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\"١\"}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":true}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":1e0}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":1e16}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":123456789012345678901234567890}",
+   "errors": {
+    "non_field_errors": [
+     "Hãy chọn đáp án đúng."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":-123456789012345678901234567890}",
+   "errors": {
+    "correct": [
+     "Ensure this value is greater than or equal to 0."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":null}",
+   "errors": {
+    "correct": [
+     "This field may not be null."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":[1]}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\"\"}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\".\"}",
+   "errors": {
+    "correct": [
+     "A valid integer is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"Màu\",\"choices\":[\"Đỏ\",\"Xanh\"],\"correct\":\"1.\"}",
+   "ok": {
+    "text": "Màu",
+    "choices": [
+     "Đỏ",
+     "Xanh"
+    ],
+    "correct": 1
+   }
+  },
+  {
+   "body": "{\"text\":\"\",\"choices\":[],\"correct\":0}",
+   "errors": {
+    "text": [
+     "This field may not be blank."
+    ],
+    "choices": [
+     "Ensure this field has at least 2 elements."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"   \",\"choices\":[\"a\"],\"correct\":0}",
+   "errors": {
+    "text": [
+     "This field may not be blank."
+    ],
+    "choices": [
+     "Ensure this field has at least 2 elements."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":null,\"choices\":null}",
+   "errors": {
+    "text": [
+     "This field may not be null."
+    ],
+    "choices": [
+     "This field may not be null."
+    ],
+    "correct": [
+     "This field is required."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":true,\"choices\":\"ab\",\"correct\":0}",
+   "errors": {
+    "text": [
+     "Not a valid string."
+    ],
+    "choices": [
+     "Expected a list of items but got type \"str\"."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":12,\"choices\":{\"a\":1},\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Expected a list of items but got type \"dict\"."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":1.50,\"choices\":5,\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Expected a list of items but got type \"int\"."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":1e20,\"choices\":1.5,\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Expected a list of items but got type \"float\"."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":true,\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Expected a list of items but got type \"bool\"."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[\"a\",\"b\",\"c\",\"d\",\"e\"],\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Ensure this field has no more than 4 elements."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[\"a\",\"b\",\"c\",\"d\"],\"correct\":3}",
+   "ok": {
+    "text": "x",
+    "choices": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "correct": 3
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[\"\", \" \", null, true, [1], {\"a\":1}, 3, 2.50, 1e-7],\"correct\":0}",
+   "errors": {
+    "choices": {
+     "0": [
+      "This field may not be blank."
+     ],
+     "1": [
+      "This field may not be blank."
+     ],
+     "2": [
+      "This field may not be null."
+     ],
+     "3": [
+      "Not a valid string."
+     ],
+     "4": [
+      "Not a valid string."
+     ],
+     "5": [
+      "Not a valid string."
+     ]
+    }
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[1, 1.0],\"correct\":0}",
+   "ok": {
+    "text": "x",
+    "choices": [
+     "1",
+     "1.0"
+    ],
+    "correct": 0
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[0.0001, 1e15, -0.0],\"correct\":0}",
+   "ok": {
+    "text": "x",
+    "choices": [
+     "0.0001",
+     "1000000000000000.0",
+     "-0.0"
+    ],
+    "correct": 0
+   }
+  },
+  {
+   "body": "{\"text\":\"a\\u0000b\",\"choices\":[\"a\",\"b\"],\"correct\":0}",
+   "errors": {
+    "text": [
+     "Null characters are not allowed."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"áááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááá\",\"choices\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"c\"],\"correct\":0}",
+   "ok": {
+    "text": "áááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááá",
+    "choices": [
+     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "c"
+    ],
+    "correct": 0
+   }
+  },
+  {
+   "body": "{\"text\":\"ááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááááá\\u0000\",\"choices\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"c\"],\"correct\":0}",
+   "errors": {
+    "text": [
+     "Ensure this field has no more than 200 characters.",
+     "Null characters are not allowed."
+    ],
+    "choices": {
+     "0": [
+      "Ensure this field has no more than 100 characters."
+     ]
+    }
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[\"İ\",\"i̇\"],\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Các lựa chọn không được trùng nhau."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[\"ﬁ\",\"FI\"],\"correct\":0}",
+   "errors": {
+    "choices": [
+     "Các lựa chọn không được trùng nhau."
+    ]
+   }
+  },
+  {
+   "body": "{\"text\":\"x\",\"choices\":[\"a\"],\"correct\":\"11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\"}",
+   "errors": {
+    "choices": [
+     "Ensure this field has at least 2 elements."
+    ],
+    "correct": [
+     "String value too large."
+    ]
+   }
+  }
+ ],
+ "int": [
+  {
+   "body": "1",
+   "int": "1"
+  },
+  {
+   "body": "1.7",
+   "int": "1"
+  },
+  {
+   "body": "-0.5",
+   "int": "0"
+  },
+  {
+   "body": "true",
+   "int": "1"
+  },
+  {
+   "body": "false",
+   "int": "0"
+  },
+  {
+   "body": "\"2\"",
+   "int": "2"
+  },
+  {
+   "body": "\" 2 \"",
+   "int": "2"
+  },
+  {
+   "body": "\"2.0\"",
+   "invalid": true
+  },
+  {
+   "body": "null",
+   "invalid": true
+  },
+  {
+   "body": "[1]",
+   "invalid": true
+  },
+  {
+   "body": "{}",
+   "invalid": true
+  },
+  {
+   "body": "1e2",
+   "int": "100"
+  },
+  {
+   "body": "\"1_0\"",
+   "int": "10"
+  },
+  {
+   "body": "\"x\"",
+   "invalid": true
+  },
+  {
+   "body": "123456789012345678901234567890",
+   "int": "123456789012345678901234567890"
+  }
+ ]
+}

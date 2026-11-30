@@ -2,10 +2,10 @@
 #
 #   push to main ─▶ build & push images (GitHub Container Registry, tag sha-<commit>) ─▶ deploy via AWS SSM
 #
-# The deploy runs on the VM (no SSH): it writes the image location and new tags into
-# /opt/lovecabinet/.env, pulls the
-# images, runs `docker compose up -d` (migrations run first), waits for the backend to be healthy,
-# and rolls back to the previous tags if it isn't.
+# Images: backend (Django: runs the migrations), api (the Go server that answers /api/*), frontend.
+# The deploy runs on the VM (no SSH): it writes the image location, new tags and BACKEND_IMAGE (which image
+# serves as `backend`) into /opt/lovecabinet/.env, pulls the images, runs `docker compose up -d` (migrations
+# run first), waits for the backend to be healthy, and rolls back to the previous tags and image if it isn't.
 #
 # Fill in before the first run (Settings ▸ Secrets and variables ▸ Actions ▸ Variables):
 #   AWS_DEPLOY_ROLE_ARN    IAM role GitHub assumes via OIDC; needs ssm:SendCommand on the instance
@@ -39,7 +39,7 @@ jobs:
       packages: write # push to ghcr.io with GITHUB_TOKEN
     strategy:
       matrix:
-        app: [backend, frontend]
+        app: [backend, api, frontend]
     steps:
       - uses: actions/checkout@v4
       - id: tag
@@ -92,12 +92,15 @@ jobs:
           cd /opt/lovecabinet
           TAG='__TAG__'
           PREFIX='__PREFIX__'
+          SERVER=lovecabinet-api # the image serving /api/* (lovecabinet-backend = Django)
           prev_prefix=$(sed -n 's/^IMAGE_PREFIX=//p' .env)
           prev_backend=$(sed -n 's/^BACKEND_TAG=//p' .env)
           prev_frontend=$(sed -n 's/^FRONTEND_TAG=//p' .env)
+          prev_server=$(sed -n 's/^BACKEND_IMAGE=//p' .env)
           set_tags() {
-            sed -i -e "s/^BACKEND_TAG=.*/BACKEND_TAG=$1/" -e "s/^FRONTEND_TAG=.*/FRONTEND_TAG=$2/" -e '/^IMAGE_PREFIX=/d' .env
+            sed -i -e "s/^BACKEND_TAG=.*/BACKEND_TAG=$1/" -e "s/^FRONTEND_TAG=.*/FRONTEND_TAG=$2/" -e '/^IMAGE_PREFIX=/d' -e '/^BACKEND_IMAGE=/d' .env
             [ -z "$3" ] || echo "IMAGE_PREFIX=$3" >> .env
+            [ -z "$4" ] || echo "BACKEND_IMAGE=$4" >> .env
           }
           healthy() {
             for i in $(seq 1 36); do
@@ -106,9 +109,9 @@ jobs:
             done
             return 1
           }
-          echo "Deploying $PREFIX:$TAG (was ${prev_prefix:-docker.io/tuanlg198}: backend $prev_backend, frontend $prev_frontend)"
-          set_tags "$TAG" "$TAG" "$PREFIX"
-          if docker compose pull -q backend frontend && docker compose up -d && healthy; then
+          echo "Deploying $PREFIX:$TAG with $SERVER (was ${prev_prefix:-docker.io/tuanlg198}: ${prev_server:-lovecabinet-backend} $prev_backend, frontend $prev_frontend)"
+          set_tags "$TAG" "$TAG" "$PREFIX" "$SERVER"
+          if docker compose pull -q migrate backend frontend && docker compose up -d && healthy; then
             docker image prune -af >/dev/null
             docker compose ps --format '{{.Service}}: {{.Image}} {{.Status}}'
             echo "Deployed $TAG"
@@ -116,7 +119,7 @@ jobs:
           fi
           echo "Deploy of $TAG failed, rolling back" >&2
           docker compose logs --tail 40 migrate backend >&2 || true
-          set_tags "$prev_backend" "$prev_frontend" "$prev_prefix"
+          set_tags "$prev_backend" "$prev_frontend" "$prev_prefix" "$prev_server"
           docker compose up -d
           exit 1
           SCRIPT
