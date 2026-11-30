@@ -726,6 +726,19 @@ class WorkflowTests(APITestCase):
         self.assertEqual([m['id'] for m in boot['recent_memories']], [snap.pk, pinned.pk, old.pk, memory.pk])
         self.assertNotIn('comments', boot['recent_memories'][0])
         self.assertEqual(len(self.client.get('/api/bootstrap/').data['memories']), 4)  # apps from before
+    def test_password_hashing_600k_and_old_hashes(self):
+        from django.contrib.auth.hashers import check_password, make_password
+        from django.contrib.auth.hashers import PBKDF2PasswordHasher as Django1M
+        self.assertTrue(make_password('LoadTest!2026x').startswith('pbkdf2_sha256$600000$'))
+        old = Django1M().encode('Old!pass2026', Django1M().salt())  # made before this change
+        self.assertTrue(old.startswith('pbkdf2_sha256$1000000$'))
+        user = User.objects.create_user('legacy', password='x-temp-123456')
+        user.password = old
+        user.save(update_fields=['password'])
+        self.assertTrue(self.client.post('/api/auth/login/', {'username': 'legacy', 'password': 'Old!pass2026'}, format='json').status_code in (200, 201))
+        user.refresh_from_db()
+        self.assertTrue(user.password.startswith('pbkdf2_sha256$600000$'))  # re-hashed on login
+        self.assertTrue(check_password('Old!pass2026', user.password))
     def test_pick_pet_mood(self):
         self.pair()
         couple_id = Membership.objects.get(user=self.alice).couple_id
