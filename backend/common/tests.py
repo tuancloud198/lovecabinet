@@ -630,6 +630,17 @@ class WorkflowTests(APITestCase):
         self.assertEqual((fresh.points_awarded, couple.points_earned), (10, 20))
         self.assertEqual(list(DailyPoints.objects.values_list('day', 'earned')), [(today, 10), (today - timedelta(days=1), 100)])  # a new row for the new day
         self.assertEqual(self.client.get(f'/api/couples/{couple.pk}/').data['points_today'], 10)
+    def test_rename_jar(self):
+        memory = self.setup_memory()
+        jar = memory.jar
+        self.auth(self.bob)  # either partner
+        response = self.client.patch(f'/api/jars/{jar.pk}/', {'name': 'Mém nhém chúi'}, format='json')
+        self.assertEqual((response.status_code, response.data['name'], response.data['emoji']), (200, 'Mém nhém chúi', jar.emoji))
+        self.assertEqual(self.client.patch(f'/api/jars/{jar.pk}/', {'name': ''}, format='json').status_code, 400)
+        self.auth(self.other)
+        self.assertIn(self.client.patch(f'/api/jars/{jar.pk}/', {'name': 'Hacked'}, format='json').status_code, (400, 404))  # not their jar
+        jar.refresh_from_db()
+        self.assertEqual(jar.name, 'Mém nhém chúi')
     def test_pick_pet_mood(self):
         self.pair()
         couple_id = Membership.objects.get(user=self.alice).couple_id

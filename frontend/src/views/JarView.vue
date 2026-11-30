@@ -1,10 +1,11 @@
 <script setup>
 import { ref, computed } from 'vue'
-import { ChevronRight, Camera, Play, Trash2, MapPin } from 'lucide-vue-next'
+import { ChevronRight, Camera, Play, Trash2, MapPin, Pencil } from 'lucide-vue-next'
 import { api } from '@/api.js'
 import { displayDate, daysUntil, isoDate } from '@/format.js'
 import { state, navigate, run, load, toast } from '@/store.js'
 import AppHeader from '@/components/AppHeader.vue'
+import BottomSheet from '@/components/BottomSheet.vue'
 import CharacterAvatar from '@/components/CharacterAvatar.vue'
 import EmojiIcon from '@/components/EmojiIcon.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -85,6 +86,25 @@ const groups = computed(() => {
 })
 const placeOf = m => m.place || m.photos.find(p => p.place)?.place || ''
 
+// Rename the jar
+const renaming = ref(false)
+const newName = ref('')
+function startRename() {
+  newName.value = jar.value.name
+  state.error = ''
+  renaming.value = true
+}
+function saveName() {
+  const name = newName.value.trim()
+  if (!name || name === jar.value.name) { renaming.value = false; return }
+  run(async () => {
+    const saved = await api(`jars/${props.id}/`, { method: 'PATCH', body: { name } })
+    Object.assign(jar.value, saved)
+    renaming.value = false
+    toast('Đã đổi tên hũ.')
+  })
+}
+
 function removeJar() {
   if (!window.confirm(`Xóa hũ "${jar.value.name}" và tất cả kỷ niệm bên trong?`)) return
   run(async () => {
@@ -99,12 +119,20 @@ function removeJar() {
 <template>
   <div v-if="jar" class="page">
     <AppHeader :title="jar.name" :subtitle="`${memories.length} kỷ niệm`" back @back="navigate('cabinet')">
+      <template #title-suffix><button class="title-edit" aria-label="Đổi tên hũ" title="Đổi tên hũ" @click="startRename"><Pencil :size="15" /></button></template>
       <button class="icon-button" aria-label="Xóa hũ" @click="removeJar"><Trash2 :size="20" /></button>
     </AppHeader>
     <div class="jar-stage">
       <JarArt :color="jar.color" :emojis="memories.length ? memories.map(m => m.emoji) : [jar.emoji]" large />
     </div>
     <button v-if="memories.length" class="chip replay-chip jar-replay" @click="replaying = true"><Play :size="14" fill="currentColor" /> Xem lại cả hũ</button>
+    <BottomSheet v-if="renaming" title="Đổi tên hũ" @close="renaming = false">
+      <form class="stack" @submit.prevent="saveName">
+        <label class="field">Tên hũ<input v-model="newName" required maxlength="100" placeholder="Ví dụ: Du lịch" /></label>
+        <p v-if="state.error" class="form-error" role="alert">{{ state.error }}</p>
+        <button class="btn primary block" :disabled="state.busy || !newName.trim()">Lưu</button>
+      </form>
+    </BottomSheet>
     <ReplayPlayer v-if="replaying" :memories="memories" :title="`Hũ ${jar.name}`" @close="replaying = false" />
     <section class="sheet-section">
       <div class="section-head"><h2>Các kỷ niệm trong hũ ({{ filtering ? `${filtered.length}/${memories.length}` : memories.length }})</h2><button class="btn small primary" @click="navigate('capture', { jarId: jar.id })"><Camera :size="16" /> Thêm</button></div>

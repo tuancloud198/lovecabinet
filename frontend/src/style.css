@@ -686,3 +686,7 @@ main.with-nav { padding-bottom: calc(var(--nav-height) + 24px); }
 .daily-points-track span { display: block; height: 100%; border-radius: 999px; background: var(--primary); transition: width .4s; }
 .daily-points.full .daily-points-icon { background: var(--secondary-light); color: var(--secondary); }
 .daily-points.full .daily-points-track span { background: var(--secondary); }
+
+/* A small edit button right after a page title (e.g. renaming a jar) */
+.title-edit { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-left: 4px; vertical-align: middle; border-radius: 50%; color: var(--muted); }
+.title-edit:hover, .title-edit:focus-visible { background: var(--primary-light); color: var(--primary); }

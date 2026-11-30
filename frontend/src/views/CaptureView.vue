@@ -12,7 +12,7 @@ import UploadProgress from '@/components/UploadProgress.vue'
 import LocationPicker from '@/components/LocationPicker.vue'
 import { namePlaces, photoLocation, placeName } from '@/location.js'
 import { isVideoFile } from '@/photos.js'
-import { discardUpload, uploadFile } from '@/uploads.js'
+import { discardUpload, uploadAll } from '@/uploads.js'
 import PetLoader from '@/components/PetLoader.vue'
 
 const props = defineProps({ jarId: Number })
@@ -85,12 +85,11 @@ function save() {
     // Each photo keeps its own GPS (a memory can span several places), named once per area.
     for (const p of photos.value) if (!p.video && p.gps === undefined) p.gps = await photoLocation(p.file)
     const places = await namePlaces(photos.value.map(p => (p.upload ? null : p.gps || null)), location.value)
-    for (const [i, p] of photos.value.entries()) {
-      if (p.upload) continue
-      const where = p.gps ? { ...p.gps, place: places[i] || '' } : null
-      p.upload = (await uploadFile(p.file, { location: where }, part => { progress.value.part = part })).id
-      progress.value = { ...progress.value, done: progress.value.done + 1, part: 0 }
-    }
+    // All at once: their parts share 6 connections (uploads.js), so the phone's uplink stays busy.
+    const pending = photos.value.map((p, i) => ({ p, location: p.gps ? { ...p.gps, place: places[i] || '' } : null })).filter(({ p }) => !p.upload)
+    const already = total - pending.length
+    await uploadAll(pending.map(({ p, location }) => ({ file: p.file, location })), (i, photo) => { pending[i].p.upload = photo.id },
+      ({ done, fraction }) => { progress.value = { done: already + done, total, part: Math.max(0, fraction * pending.length - done) } })
     await api('memories/', { method: 'POST', body: { ...form.value, ...(location.value ?? {}), uploads: photos.value.map(p => p.upload) } })
     if (total) await new Promise(resolve => setTimeout(resolve, 700)) // let "5/5 · 100%" be seen
     photos.value.forEach(p => URL.revokeObjectURL(p.url))

@@ -1,11 +1,12 @@
 // Photos and videos go from the phone straight to S3; the backend only signs (backend photos/uploads.py):
 // 1. POST uploads/ -> an upload id and a presigned URL per part (part_size bytes each; small photos = 1 part)
-// 2. PUT each part to S3, CONCURRENCY at a time, retried, keeping S3's ETag for it
+// 2. PUT each part to S3, retried, keeping S3's ETag for it. All parts of all files share one pool of
+//    MAX_IN_FLIGHT uploads: S3 speaks HTTP/1.1 and browsers open at most 6 connections per host.
 // 3. POST uploads/<id>/complete/ with the ETags -> the photo (images get WebP copies a few seconds later)
 // The file is sent as it is: no re-encoding on the phone.
 import { api, ApiError } from '@/api.js'
 
-const CONCURRENCY = 3
+const MAX_IN_FLIGHT = 6
 const RETRIES = 3
 const TYPES = { heic: 'image/heic', heif: 'image/heif', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' }
 
@@ -33,6 +34,20 @@ function putPart(url, blob, onProgress) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+// The shared pool: at most MAX_IN_FLIGHT part uploads at once, across every file being uploaded.
+let inFlight = 0
+const waiting = []
+async function inPool(task) {
+  while (inFlight >= MAX_IN_FLIGHT) await new Promise(resolve => waiting.push(resolve))
+  inFlight++
+  try {
+    return await task()
+  } finally {
+    inFlight--
+    waiting.shift()?.()
+  }
+}
+
 /**
  * Upload one file. `memory`: add it to that memory now (else it waits for the memory to be saved with
  * `uploads: [id]`); `location`: { latitude, longitude, place } read from the photo. onProgress gets 0..1.
@@ -53,7 +68,7 @@ export async function uploadFile(file, { memory, location } = {}, onProgress) {
     const blob = file.slice((number - 1) * partSize, number * partSize)
     for (let attempt = 1; ; attempt++) {
       try {
-        etags.push({ number, etag: await putPart(urls.get(number), blob, bytes => { sent.set(number, bytes); report() }) })
+        etags.push({ number, etag: await inPool(() => putPart(urls.get(number), blob, bytes => { sent.set(number, bytes); report() })) })
         return
       } catch (error) {
         sent.set(number, 0)
@@ -66,15 +81,35 @@ export async function uploadFile(file, { memory, location } = {}, onProgress) {
   }
 
   try {
-    const queue = [...urls.keys()]
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-      while (queue.length) await sendPart(queue.shift())
-    }))
+    await Promise.all([...urls.keys()].map(sendPart)) // the pool decides how many run at once
     return await api(`uploads/${id}/complete/`, { method: 'POST', body: { parts: etags } })
   } catch (error) {
     api(`uploads/${id}/`, { method: 'DELETE' }).catch(() => {}) // don't leave half an upload behind
     throw error
   }
+}
+
+/**
+ * Upload several files at once (their parts share the pool). items: [{ file, memory?, location? }].
+ * onDone(index, photo) as each finishes (so a retry can skip it); onProgress({ done, fraction }) with
+ * fraction = share of all bytes sent. Every file is attempted; rejects afterwards if any failed.
+ */
+export async function uploadAll(items, onDone, onProgress) {
+  const totalBytes = items.reduce((sum, item) => sum + item.file.size, 0) || 1
+  const fractions = items.map(() => 0)
+  let done = 0
+  const report = () => onProgress?.({ done, fraction: items.reduce((sum, item, i) => sum + fractions[i] * item.file.size, 0) / totalBytes })
+  const results = await Promise.allSettled(items.map(async (item, i) => {
+    const photo = await uploadFile(item.file, item, f => { fractions[i] = f; report() })
+    fractions[i] = 1
+    done++
+    report()
+    onDone?.(i, photo)
+    return photo
+  }))
+  const failed = results.find(r => r.status === 'rejected')
+  if (failed) throw failed.reason
+  return results.map(r => r.value)
 }
 
 /** Drop an upload that won't be saved (removed from the picker after it was sent). */

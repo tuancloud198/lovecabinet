@@ -5,7 +5,7 @@ import { api } from '@/api.js'
 import { displayDate, timeAgo } from '@/format.js'
 import { hasLocation, namePlaces, photoLocation, placeGroups } from '@/location.js'
 import { displayOf, forgetPhoto, fullOf, isVideo, mediaOf, preload, thumbOf } from '@/photos.js'
-import { uploadFile } from '@/uploads.js'
+import { uploadAll } from '@/uploads.js'
 import { state, navigate, run, load, toast } from '@/store.js'
 import AppHeader from '@/components/AppHeader.vue'
 import CharacterAvatar from '@/components/CharacterAvatar.vue'
@@ -72,11 +72,8 @@ function addPhotos(event) {
     const gps = hasLocation(memory.value) || first < 0 ? null : { ...located[first], place: places[first] }
     progress.value = { done: 0, total: files.length, part: 0 }
     try {
-      for (const [i, file] of files.entries()) {
-        const where = located[i] ? { ...located[i], place: places[i] || '' } : null
-        await uploadFile(file, { memory: props.id, location: where }, part => { progress.value.part = part })
-        progress.value = { ...progress.value, done: progress.value.done + 1, part: 0 }
-      }
+      const items = files.map((file, i) => ({ file, memory: props.id, location: located[i] ? { ...located[i], place: places[i] || '' } : null }))
+      await uploadAll(items, null, ({ done, fraction }) => { progress.value = { done, total: files.length, part: Math.max(0, fraction * files.length - done) } })
       if (gps) await pinTo(gps)
       await new Promise(resolve => setTimeout(resolve, 700)) // let "5/5 · 100%" be seen
     } finally {
