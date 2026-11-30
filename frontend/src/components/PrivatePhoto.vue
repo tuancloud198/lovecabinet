@@ -12,7 +12,7 @@ watch(() => props.url, async url => {
   const result = url ? await photoSrc(url) : ''
   if (url !== props.url) return
   src.value = result
-  failed.value = !result
+  failed.value = !!url && !result // no url = not ready yet (still processing): keep the loader animating
 }, { immediate: true })
 </script>
 <template><img v-if="src" :src="src" :alt="alt" decoding="async"><PetLoader v-else :still="failed" /></template>

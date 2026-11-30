@@ -75,6 +75,25 @@ export async function load() {
   } else {
     state.invites = await api('couple-invitations/')
   }
+  watchProcessing()
+}
+
+/**
+ * New photos are 'processing' for a few seconds while their WebP copies are made (or 'uploading' while a
+ * partner's upload is in flight): re-fetch just the memories every few seconds until none is left, for
+ * at most about a minute.
+ */
+let processingTimer = null
+let processingChecks = 0
+function watchProcessing() {
+  clearTimeout(processingTimer)
+  const waiting = state.couple && (state.memories || []).some(m => m.photos.some(p => p.status === 'processing' || p.status === 'uploading'))
+  if (!waiting) { processingChecks = 0; return }
+  if (processingChecks++ >= 20) return
+  processingTimer = setTimeout(async () => {
+    try { state.memories = await api('memories/') } catch { /* next load() tries again */ }
+    watchProcessing()
+  }, 3000)
 }
 
 /**

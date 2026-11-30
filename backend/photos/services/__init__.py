@@ -16,15 +16,23 @@ from photos.models import Photo
 def storage():
     return boto3.client('s3', endpoint_url=settings.MINIO_ENDPOINT, aws_access_key_id=settings.MINIO_ACCESS_KEY, aws_secret_access_key=settings.MINIO_SECRET_KEY, region_name=settings.MINIO_REGION, config=Config(signature_version='s3v4'))
 
-# ---- Photo sizes: the original plus smaller JPEG copies, so lists and the memory page don't download
-# multi-MB originals. Copies sit next to the original: {jar}/{memory}/{name}.thumb.jpg / .display.jpg.
-VARIANTS = {'thumb': 400, 'display': 1600}  # long edge in px
+# ---- Photo sizes: the original plus smaller copies, so lists and the memory page don't download
+# multi-MB originals. Copies sit next to the original: {name}.thumb.jpg / .display.jpg (older photos, made by
+# the backend) or {name}.thumb.webp / .display.webp / .full.webp (made by the Lambda, or inline in dev).
+VARIANTS = {'thumb': 400, 'display': 1600}  # long edge in px (JPEG copies)
+WEBP_VARIANTS = {'thumb': 400, 'display': 1600, 'full': 2560}
 
-def variant_key(key, name):
-    return key.rsplit('.', 1)[0] + f'.{name}.jpg'
+def variant_key(key, name, ext='jpg'):
+    return key.rsplit('.', 1)[0] + f'.{name}.{ext}'
+
+def variant_names(photo):
+    return list(WEBP_VARIANTS if photo.variant_ext == 'webp' else VARIANTS)
 
 def object_keys(photo):
-    """Every S3 object of a photo: the original and its smaller copies."""
+    """Every S3 object of a photo: the original and its smaller copies (WebP ones may still be on their way,
+    so they're listed even before the photo is ready; deleting a missing key is fine)."""
+    if photo.variant_ext == 'webp' and photo.content_type.startswith('image/'):
+        return [photo.object_key] + [variant_key(photo.object_key, name, 'webp') for name in WEBP_VARIANTS]
     return [photo.object_key] + ([variant_key(photo.object_key, name) for name in VARIANTS] if photo.variants else [])
 
 def make_variants(fileobj):
@@ -67,6 +75,11 @@ def memory_prefix(memory):
     """media/c{couple id}/{jar id}/{memory id}/: everything of a couple under one folder, so the CDN cookie
     can allow exactly that folder (photos/cdn.py)."""
     return f'media/c{memory.jar.cabinet.couple_id}/{memory.jar_id}/{memory.pk}/'
+
+def is_couple_key(key):
+    """Direct uploads live at media/c<couple>/p/<id>.<ext>, independent of jar and memory: never moved."""
+    parts = key.split('/')
+    return len(parts) == 4 and parts[0] == 'media' and parts[2] == 'p'
 
 def object_key(memory, content_type):
     """{memory prefix}{random}.{ext}: the random name lets a memory hold many photos and can't be guessed."""
@@ -133,7 +146,7 @@ def relocate_photos(memory):
     """After a memory moves to another jar (or for keys from an older layout), move its objects so keys
     stay {memory prefix}…. Each photo is copied, saved, then the old objects removed: safe while in use."""
     prefix = memory_prefix(memory)
-    photos = [p for p in memory.photos.all() if not p.object_key.startswith(prefix)]
+    photos = [p for p in memory.photos.all() if not p.object_key.startswith(prefix) and not is_couple_key(p.object_key)]
     if not photos:
         return
     client = storage()
@@ -169,9 +182,10 @@ def read_range(photo, byte_range=None):
     return storage().get_object(Bucket=settings.MINIO_BUCKET, Key=photo.object_key, **extra)
 
 def read_photo(photo, size=None):
-    """The original, or a smaller copy ('thumb' / 'display') when it has one. Returns (body, content type)."""
-    if size in VARIANTS and photo.variants:
-        return storage().get_object(Bucket=settings.MINIO_BUCKET, Key=variant_key(photo.object_key, size))['Body'], 'image/jpeg'
+    """The original, or a smaller copy ('thumb' / 'display' / 'full') when it has one. Returns (body, content type)."""
+    if photo.variants and size in variant_names(photo):
+        ext = photo.variant_ext
+        return storage().get_object(Bucket=settings.MINIO_BUCKET, Key=variant_key(photo.object_key, size, ext))['Body'], f'image/{"jpeg" if ext == "jpg" else ext}'
     return storage().get_object(Bucket=settings.MINIO_BUCKET, Key=photo.object_key)['Body'], photo.content_type
 
 def delete_photo(photo):

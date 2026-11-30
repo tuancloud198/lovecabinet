@@ -1,3 +1,4 @@
+import io
 from datetime import timedelta
 from io import BytesIO, StringIO
 from unittest.mock import ANY, patch, MagicMock
@@ -658,6 +659,162 @@ class WorkflowTests(APITestCase):
     def test_anonymous_denied(self):
         for endpoint in ['couples/', 'cabinets/', 'jars/', 'memories/', 'users/me/']:
             self.assertEqual(self.client.get('/api/' + endpoint).status_code, 401)
+
+def jpeg_bytes(size=(1200, 900)):
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new('RGB', size, (200, 150, 120)).save(buffer, 'JPEG')
+    return buffer.getvalue()
+
+def fake_s3(objects):
+    """A MagicMock S3 client whose get_object serves `objects` ({key: bytes}), honouring Range."""
+    client = MagicMock()
+    client.create_multipart_upload.return_value = {'UploadId': 'up-1'}
+    def get_object(Bucket, Key, Range=None):
+        data = objects[Key]
+        if Range:
+            start, end = (int(n) for n in Range.removeprefix('bytes=').split('-'))
+            return {'Body': io.BytesIO(data[start:end + 1]), 'ContentRange': f'bytes {start}-{end}/{len(data)}'}
+        return {'Body': io.BytesIO(data)}
+    client.get_object.side_effect = get_object
+    return client
+
+class DirectUploadTests(APITestCase):
+    """Browser -> S3 uploads (photos/uploads.py): the backend only signs, checks and records."""
+    def setUp(self):
+        self.alice = User.objects.create_user('alice', password='pw-alice-123')
+        self.bob = User.objects.create_user('bob', password='pw-bob-123')
+        self.other = User.objects.create_user('eve', password='pw-eve-123')
+        from couples.models import Couple, Membership
+        self.couple = Couple.objects.create()
+        Membership.objects.create(user=self.alice, couple=self.couple)
+        Membership.objects.create(user=self.bob, couple=self.couple)
+        Membership.objects.create(user=self.other, couple=Couple.objects.create())
+        self.client.force_authenticate(self.alice)
+        cabinet = Cabinet.objects.create(couple=self.couple, year=2026)
+        from jars.models import Jar
+        self.jar = Jar.objects.create(cabinet=cabinet, name='Hẹn hò')
+
+    def start(self, content_type='image/jpeg', size=10 * 1024 * 1024, **extra):
+        return self.client.post('/api/uploads/', {'content_type': content_type, 'size': size, **extra}, format='json')
+
+    @patch('photos.uploads.storage')
+    def test_start_signs_parts_in_the_couple_folder(self, storage):
+        storage.return_value = fake_s3({})
+        response = self.start()
+        self.assertEqual((response.status_code, len(response.data['parts'])), (201, 2))  # 10 MB = 2 parts of 8 MB
+        photo = Photo.objects.get()
+        self.assertRegex(photo.object_key, rf'^media/c{self.couple.pk}/p/[0-9a-f]{{32}}\.jpg$')
+        self.assertEqual((photo.status, photo.memory, photo.upload_id, photo.uploaded_by), ('uploading', None, 'up-1', self.alice))
+        self.assertIn('uploadId=up-1', response.data['parts'][1]['url'])
+        self.assertIn('partNumber=2', response.data['parts'][1]['url'])
+        self.assertEqual(self.start(content_type='application/pdf').status_code, 400)
+        self.assertEqual(self.start(size=81 * 1024 * 1024).status_code, 400)  # images up to 80 MB
+        self.assertEqual(self.start(content_type='video/mp4', size=150 * 1024 * 1024).status_code, 201)  # videos up to 200 MB
+        fresh = self.client.post(f'/api/uploads/{photo.pk}/parts/', {'numbers': [2]}, format='json')
+        self.assertEqual([p['number'] for p in fresh.data['parts']], [2])
+        self.client.force_authenticate(self.other)  # another couple can't touch it
+        self.assertEqual(self.client.post(f'/api/uploads/{photo.pk}/parts/', {'numbers': [1]}, format='json').status_code, 404)
+
+    @patch('photos.uploads.storage')
+    def test_complete_checks_the_file_and_makes_webp_copies(self, storage):
+        objects = {}
+        storage.return_value = s3 = fake_s3(objects)
+        self.start(latitude=21.03, longitude=105.85, place='Hà Nội')
+        photo = Photo.objects.get()
+        objects[photo.object_key] = jpeg_bytes()
+        response = self.client.post(f'/api/uploads/{photo.pk}/complete/', {'parts': [{'number': 2, 'etag': '"b"'}, {'number': 1, 'etag': '"a"'}]}, format='json')
+        self.assertEqual(response.status_code, 200)
+        s3.complete_multipart_upload.assert_called_once_with(Bucket=ANY, Key=photo.object_key, UploadId='up-1',
+            MultipartUpload={'Parts': [{'PartNumber': 1, 'ETag': '"a"'}, {'PartNumber': 2, 'ETag': '"b"'}]})
+        photo.refresh_from_db()
+        self.assertEqual((photo.status, photo.variants, photo.variant_ext, photo.upload_id, photo.place), ('ready', True, 'webp', '', 'Hà Nội'))
+        written = [c.args[2] for c in s3.upload_fileobj.call_args_list]
+        self.assertEqual(sorted(k.rsplit('.', 2)[1] for k in written), ['display', 'full', 'thumb'])
+        self.assertTrue(response.data['thumb_url'].endswith('?size=thumb'))
+        self.assertEqual(self.client.post(f'/api/uploads/{photo.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json').status_code, 400)  # once
+        # A "photo" that isn't one is deleted, not kept
+        self.start()
+        fake = Photo.objects.get(status='uploading')
+        objects[fake.object_key] = b'<html>not an image</html>' * 4
+        self.assertEqual(self.client.post(f'/api/uploads/{fake.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json').status_code, 400)
+        self.assertFalse(Photo.objects.filter(pk=fake.pk).exists())
+
+    @override_settings(MEDIA_PROCESSING='lambda')
+    @patch('photos.uploads.storage')
+    def test_lambda_reports_through_signed_webhook(self, storage):
+        import hashlib, hmac, json, time
+        objects = {}
+        storage.return_value = fake_s3(objects)
+        self.start()
+        photo = Photo.objects.get()
+        objects[photo.object_key] = jpeg_bytes()
+        response = self.client.post(f'/api/uploads/{photo.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json')
+        self.assertEqual((response.data['status'], response.data['thumb_url']), ('processing', response.data['url']))  # original meanwhile
+        def report(body, secret='s3cret', ts=None):
+            ts = str(ts or int(time.time()))
+            raw = json.dumps(body).encode()
+            sig = hmac.new(secret.encode(), f'{ts}.'.encode() + raw, hashlib.sha256).hexdigest()
+            return self.client.generic('POST', '/api/internal/media-processed/', raw, content_type='application/json', HTTP_X_MEDIA_TIMESTAMP=ts, HTTP_X_MEDIA_SIGNATURE=sig)
+        with override_settings(MEDIA_WEBHOOK_SECRET='s3cret'):
+            self.assertEqual(report({'key': photo.object_key, 'status': 'ready'}, secret='wrong').status_code, 403)
+            self.assertEqual(report({'key': photo.object_key, 'status': 'ready'}, ts=int(time.time()) - 3600).status_code, 403)  # stale
+            response = report({'key': photo.object_key, 'status': 'ready', 'width': 1600, 'height': 1200})
+            self.assertEqual((response.status_code, response.json()), (200, {'ok': True}))
+            self.assertEqual(report({'key': 'media/c1/p/gone.jpg', 'status': 'ready'}).json(), {'ok': False})
+        photo.refresh_from_db()
+        self.assertEqual((photo.status, photo.variants, photo.width), ('ready', True, 1600))
+        with override_settings(MEDIA_WEBHOOK_SECRET=''):  # not configured: nobody gets in
+            self.assertEqual(report({'key': photo.object_key, 'status': 'failed'}, secret='').status_code, 403)
+
+    @patch('photos.uploads.storage')
+    def test_uploads_attach_when_the_memory_is_saved(self, storage):
+        objects = {}
+        storage.return_value = fake_s3(objects)
+        ids = []
+        for user in (self.alice, self.bob):  # either partner's uploads
+            self.client.force_authenticate(user)
+            self.start()
+            photo = Photo.objects.filter(uploaded_by=user).get()
+            objects[photo.object_key] = jpeg_bytes()
+            self.client.post(f'/api/uploads/{photo.pk}/complete/', {'parts': [{'number': 1, 'etag': 'x'}]}, format='json')
+            ids.append(photo.pk)
+        response = self.client.post('/api/memories/', {'jar': self.jar.pk, 'title': 'Cà phê', 'date': '2026-11-30', 'uploads': ids}, format='json')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(sorted(p['id'] for p in response.data['photos']), sorted(ids))
+        self.assertEqual(self.client.post('/api/memories/', {'jar': self.jar.pk, 'title': 'Lại', 'date': '2026-11-30', 'uploads': ids}, format='json').status_code, 400)  # already used
+        self.client.force_authenticate(self.other)
+        self.start()
+        theirs = Photo.objects.get(uploaded_by=self.other)
+        self.client.force_authenticate(self.alice)
+        self.assertEqual(self.client.post('/api/memories/', {'jar': self.jar.pk, 'title': 'X', 'date': '2026-11-30', 'uploads': [theirs.pk]}, format='json').status_code, 400)
+        self.assertEqual(Memory.objects.count(), 1)  # the failed saves left nothing behind
+        # Adding to an existing memory: the photo belongs to it from the start; moving jars never moves it
+        memory = Memory.objects.get()
+        self.start(memory=memory.pk)
+        added = Photo.objects.get(status='uploading', uploaded_by=self.alice)
+        self.assertEqual(added.memory, memory)
+        from jars.models import Jar
+        other_jar = Jar.objects.create(cabinet=self.jar.cabinet, name='Du lịch')
+        before = Photo.objects.filter(memory=memory).values_list('object_key', flat=True)
+        self.client.patch(f'/api/memories/{memory.pk}/', {'jar': other_jar.pk}, format='json')
+        self.assertEqual(sorted(before), sorted(Photo.objects.filter(memory=memory).values_list('object_key', flat=True)))
+        storage.return_value.copy_object.assert_not_called()
+
+    @patch('photos.uploads.storage')
+    def test_abandoned_and_removed_uploads_are_cleaned_up(self, storage):
+        from datetime import timedelta
+        from django.utils import timezone
+        storage.return_value = s3 = fake_s3({})
+        self.start()
+        old = Photo.objects.get()
+        Photo.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=2))
+        self.start()  # the next upload clears the couple's day-old leftovers
+        self.assertFalse(Photo.objects.filter(pk=old.pk).exists())
+        s3.abort_multipart_upload.assert_called_with(Bucket=ANY, Key=old.object_key, UploadId='up-1')
+        current = Photo.objects.get()
+        self.assertEqual(self.client.delete(f'/api/uploads/{current.pk}/').status_code, 204)  # removed before saving
+        self.assertFalse(Photo.objects.exists())
 
 GOOGLE_CLAIMS = {'sub': '1234567890', 'email': 'An.Nguyen@gmail.com', 'email_verified': True, 'name': 'An Nguyễn'}
 

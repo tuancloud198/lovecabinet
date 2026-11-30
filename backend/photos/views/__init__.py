@@ -2,13 +2,16 @@ import re
 from botocore.exceptions import ClientError
 from django.http import FileResponse, HttpResponse, HttpResponseForbidden, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
-from django.views.decorators.http import require_GET
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from common.services import couple_for
 from photos.models import Photo
-from photos.serializers.photo_serializers import PhotoSerializer, StageSerializer, UploadSerializer
+from photos.serializers.photo_serializers import PhotoSerializer, StageSerializer, UploadCompleteSerializer, UploadSerializer, UploadStartSerializer
 from photos.services import upload_photo, stage_photo, read_photo, read_range, delete_photo, valid_stream_signature
 class PhotoViewSet(viewsets.GenericViewSet):
     serializer_class = PhotoSerializer
@@ -75,3 +78,57 @@ def stream(request, pk):
     response['Cache-Control'] = 'private, max-age=3600'
     response['X-Content-Type-Options'] = 'nosniff'
     return response
+
+
+class UploadViewSet(viewsets.GenericViewSet):
+    """Direct uploads to S3 (photos/uploads.py): start (presigned part URLs), fresh part URLs, complete, abort.
+    Only uploads by the requester's couple."""
+    serializer_class = PhotoSerializer
+    def get_queryset(self):
+        return Photo.objects.filter(uploaded_by__membership__couple=couple_for(self.request.user))
+    def create(self, request):
+        from memories.models import Memory
+        from photos.uploads import PART_SIZE, start_upload
+        serializer = UploadStartSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        memory = get_object_or_404(Memory, pk=data['memory'], jar__cabinet__couple=couple_for(request.user)) if data.get('memory') else None
+        photo, parts = start_upload(request.user, data['content_type'], data['size'], memory, serializer.location())
+        return Response({'id': photo.pk, 'part_size': PART_SIZE, 'parts': parts}, status=201)
+    @action(detail=True, methods=['post'])
+    def parts(self, request, pk=None):
+        """Fresh URLs for some parts (the earlier ones expired during a long upload)."""
+        from photos.uploads import part_urls
+        photo = self.get_object()
+        numbers = request.data.get('numbers')
+        if photo.status != 'uploading' or not isinstance(numbers, list) or not numbers or len(numbers) > 10000 or not all(isinstance(n, int) and 1 <= n <= 10000 for n in numbers):
+            raise ValidationError('Yêu cầu không hợp lệ.')
+        return Response({'parts': part_urls(photo, numbers)})
+    @action(detail=True, methods=['post'])
+    def complete(self, request, pk=None):
+        from photos.uploads import complete_upload
+        serializer = UploadCompleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        photo = complete_upload(self.get_object(), serializer.validated_data['parts'])
+        return Response(PhotoSerializer(photo).data)
+    def destroy(self, request, pk=None):
+        """Drop an upload that isn't part of a saved memory (removed before saving)."""
+        from photos.uploads import abort_upload
+        photo = self.get_object()
+        if photo.memory_id:
+            raise ValidationError('Ảnh này đã thuộc một kỷ niệm, xóa trong kỷ niệm nhé.')
+        abort_upload(photo)
+        return Response(status=204)
+
+
+@csrf_exempt
+@require_POST
+def media_processed(request):
+    """The media Lambda reports a photo's WebP copies (signed with MEDIA_WEBHOOK_SECRET)."""
+    from photos.uploads import media_processed as record, parse_webhook, verify_webhook
+    if not verify_webhook(request.body, request.headers.get('X-Media-Timestamp'), request.headers.get('X-Media-Signature')):
+        return JsonResponse({'detail': 'invalid signature'}, status=403)
+    data = parse_webhook(request.body)
+    if data is None:
+        return JsonResponse({'detail': 'invalid body'}, status=400)
+    return JsonResponse({'ok': record(data)})

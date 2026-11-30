@@ -84,9 +84,15 @@ export async function uploadablePhoto(file) {
 }
 
 // Photo sizes: thumbnails (~400 px) in lists and strips, the display size (~1600 px) for the main photo
-// and replay, the original in the full-screen viewer.
-export const thumbOf = item => item?.thumb_url || item?.url
-export const displayOf = item => item?.display_url || item?.url
+// and replay, a big copy (~2560 px, or the original) in the full-screen viewer.
+// A new photo is 'processing' for a few seconds while its WebP copies are made: the API then gives the
+// original for every size. That's shown if the browser can display it; otherwise (HEIC outside Safari, or
+// still uploading) '' = PrivatePhoto shows the pet loader until the copies arrive (store.js re-checks).
+const BROWSER_IMAGES = /^image\/(jpeg|png|webp|gif)$/
+const showable = (item, url) => (!item || item.status === 'ready' || item.status === undefined || (item.status === 'processing' && BROWSER_IMAGES.test(item.content_type)) ? url : '')
+export const thumbOf = item => showable(item, item?.thumb_url || item?.url)
+export const displayOf = item => showable(item, item?.display_url || item?.url)
+export const fullOf = item => showable(item, item?.full_url || item?.url)
 /** Start downloading a photo in the background (e.g. the next one), so showing it is instant. */
 export function preload(url) {
   if (url) photoSrc(url)

@@ -14,6 +14,7 @@ class MemorySerializer(serializers.ModelSerializer):
     liked = serializers.SerializerMethodField()
     author_name = serializers.CharField(source='author.display_name', read_only=True)
     staged_photos = serializers.ListField(child=serializers.CharField(max_length=1000), write_only=True, required=False, max_length=30)
+    uploads = serializers.ListField(child=serializers.IntegerField(min_value=1), write_only=True, required=False, max_length=30)  # photos/uploads.py
     def validate_staged_photos(self, tokens):
         from photos.services import read_staged
         return [read_staged(token, self.context['request'].user) for token in tokens]
@@ -29,5 +30,5 @@ class MemorySerializer(serializers.ModelSerializer):
         return obj.reactions.filter(author=self.context['request'].user).exists()
     class Meta:
         model = Memory
-        fields = ['id', 'jar', 'title', 'story', 'date', 'emoji', 'latitude', 'longitude', 'place', 'author', 'author_name', 'created_at', 'photos', 'comments', 'likes', 'liked', 'staged_photos']
+        fields = ['id', 'jar', 'title', 'story', 'date', 'emoji', 'latitude', 'longitude', 'place', 'author', 'author_name', 'created_at', 'photos', 'comments', 'likes', 'liked', 'staged_photos', 'uploads']
         read_only_fields = ['author', 'created_at']

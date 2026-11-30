@@ -36,6 +36,7 @@ class PhotoSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
     thumb_url = serializers.SerializerMethodField()
     display_url = serializers.SerializerMethodField()
+    full_url = serializers.SerializerMethodField()
     kind = serializers.SerializerMethodField()
     stream_url = serializers.SerializerMethodField()
     # Photos come in three sizes: the original, ~400 px (thumb) for lists and ~1600 px (display) for the
@@ -46,16 +47,18 @@ class PhotoSerializer(serializers.ModelSerializer):
         return cdn.url(obj.object_key) or f'/api/photos/{obj.pk}/content/'
     def _sized(self, obj, size):
         from photos import cdn
-        from photos.services import variant_key
+        from photos.services import variant_key, variant_names
         if obj.content_type.startswith('video/'):
             return None
-        if not obj.variants:
+        if not obj.variants or size not in variant_names(obj):  # still processing (or failed): the original
             return self.get_url(obj)
-        return cdn.url(variant_key(obj.object_key, size)) or f'/api/photos/{obj.pk}/content/?size={size}'
+        return cdn.url(variant_key(obj.object_key, size, obj.variant_ext)) or f'/api/photos/{obj.pk}/content/?size={size}'
     def get_thumb_url(self, obj):
         return self._sized(obj, 'thumb')
     def get_display_url(self, obj):
         return self._sized(obj, 'display')
+    def get_full_url(self, obj):  # the full-screen viewer: a big WebP copy, or the original
+        return self._sized(obj, 'full')
     def get_kind(self, obj):
         return 'video' if obj.content_type.startswith('video/') else 'image'
     def get_stream_url(self, obj):
@@ -63,7 +66,7 @@ class PhotoSerializer(serializers.ModelSerializer):
         return stream_url(obj) if obj.content_type.startswith('video/') else None
     class Meta:
         model = Photo
-        fields = ['id', 'memory', 'url', 'thumb_url', 'display_url', 'kind', 'stream_url', 'latitude', 'longitude', 'place']
+        fields = ['id', 'memory', 'url', 'thumb_url', 'display_url', 'full_url', 'kind', 'status', 'content_type', 'stream_url', 'latitude', 'longitude', 'place']
 
 def heif_to_jpeg(upload):
     """Most browsers can't display HEIC/HEIF, so store those photos as JPEG instead."""
@@ -129,3 +132,30 @@ class StageSerializer(serializers.Serializer):
 
 class UploadSerializer(StageSerializer):
     memory = serializers.IntegerField(min_value=1)
+
+
+class UploadStartSerializer(serializers.Serializer):
+    """Start a direct upload (photos/uploads.py): what the file is, and optionally the memory it's added to."""
+    content_type = serializers.CharField(max_length=100)
+    size = serializers.IntegerField(min_value=1)
+    memory = serializers.IntegerField(min_value=1, required=False)
+    latitude = serializers.FloatField(min_value=-90, max_value=90, required=False, allow_null=True)
+    longitude = serializers.FloatField(min_value=-180, max_value=180, required=False, allow_null=True)
+    place = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    def validate(self, attrs):
+        lat, lon = attrs.get('latitude'), attrs.get('longitude')
+        if (lat is None) != (lon is None):
+            raise serializers.ValidationError('Vị trí cần cả vĩ độ và kinh độ.')
+        return attrs
+    def location(self):
+        data = self.validated_data
+        if data.get('latitude') is None:
+            return {}
+        return {'latitude': data['latitude'], 'longitude': data['longitude'], 'place': data.get('place', '')}
+
+class UploadPartSerializer(serializers.Serializer):
+    number = serializers.IntegerField(min_value=1, max_value=10000)
+    etag = serializers.CharField(max_length=200)
+
+class UploadCompleteSerializer(serializers.Serializer):
+    parts = UploadPartSerializer(many=True, allow_empty=False, max_length=10000)

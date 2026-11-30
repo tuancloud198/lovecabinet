@@ -1,10 +1,11 @@
 <script setup>
 import { ref, reactive, computed, watch } from 'vue'
 import { Camera, Heart, ImagePlus, MapPin, Pencil, Play, Send, Trash2, Video, X } from 'lucide-vue-next'
-import { api, upload } from '@/api.js'
+import { api } from '@/api.js'
 import { displayDate, timeAgo } from '@/format.js'
-import { appendLocation, hasLocation, namePlaces, photoLocation, placeGroups } from '@/location.js'
-import { displayOf, forgetPhoto, isVideo, mediaOf, preload, thumbOf, uploadablePhoto } from '@/photos.js'
+import { hasLocation, namePlaces, photoLocation, placeGroups } from '@/location.js'
+import { displayOf, forgetPhoto, fullOf, isVideo, mediaOf, preload, thumbOf } from '@/photos.js'
+import { uploadFile } from '@/uploads.js'
 import { state, navigate, run, load, toast } from '@/store.js'
 import AppHeader from '@/components/AppHeader.vue'
 import CharacterAvatar from '@/components/CharacterAvatar.vue'
@@ -63,8 +64,7 @@ function addPhotos(event) {
   event.target.value = ''
   if (!files.length) return
   run(async () => {
-    // Each photo keeps its own GPS (read before uploadablePhoto() re-encodes and drops it). A memory
-    // without a pin is pinned at the first new photo that has one.
+    // Each photo keeps its own GPS. A memory without a pin is pinned at the first new photo that has one.
     const located = []
     for (const file of files) located.push(await photoLocation(file))
     const places = await namePlaces(located, hasLocation(memory.value) ? memory.value : null)
@@ -73,11 +73,8 @@ function addPhotos(event) {
     progress.value = { done: 0, total: files.length, part: 0 }
     try {
       for (const [i, file] of files.entries()) {
-        const body = new FormData()
-        body.append('memory', props.id)
-        body.append('file', await uploadablePhoto(file))
-        appendLocation(body, located[i], places[i])
-        await upload('photos/', body, part => { progress.value.part = part })
+        const where = located[i] ? { ...located[i], place: places[i] || '' } : null
+        await uploadFile(file, { memory: props.id, location: where }, part => { progress.value.part = part })
         progress.value = { ...progress.value, done: progress.value.done + 1, part: 0 }
       }
       if (gps) await pinTo(gps)
@@ -140,7 +137,7 @@ function remove() {
       <label class="thumb-add" aria-label="Quay thêm video"><Video :size="20" /><input type="file" accept="video/*" capture="environment" :disabled="state.busy" @change="addPhotos" /></label>
     </div>
     <UploadProgress v-if="state.busy && progress" v-bind="progress" />
-    <PhotoViewer v-if="viewing && images.length" :urls="images.map(p => p.url)" :start="Math.max(0, images.indexOf(item))" private @close="viewing = false" />
+    <PhotoViewer v-if="viewing && images.length" :urls="images.map(fullOf)" :start="Math.max(0, images.indexOf(item))" private @close="viewing = false" />
     <section class="sheet-section">
       <h2 class="memory-title"><EmojiIcon :emoji="memory.emoji" /> {{ memory.title }}</h2>
       <p class="muted">{{ memory.author_name }} · {{ timeAgo(memory.created_at) }}</p>

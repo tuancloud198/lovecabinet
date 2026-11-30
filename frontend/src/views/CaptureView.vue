@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { Amphora, Camera, ImagePlus, MapPin, Play, Video, X } from 'lucide-vue-next'
-import { api, upload } from '@/api.js'
+import { api } from '@/api.js'
 import { isoDate } from '@/format.js'
 import { state, navigate, run, load, toast } from '@/store.js'
 import AppHeader from '@/components/AppHeader.vue'
@@ -10,8 +10,9 @@ import EmptyState from '@/components/EmptyState.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
 import UploadProgress from '@/components/UploadProgress.vue'
 import LocationPicker from '@/components/LocationPicker.vue'
-import { appendLocation, namePlaces, photoLocation, placeName } from '@/location.js'
-import { isVideoFile, uploadablePhoto } from '@/photos.js'
+import { namePlaces, photoLocation, placeName } from '@/location.js'
+import { isVideoFile } from '@/photos.js'
+import { discardUpload, uploadFile } from '@/uploads.js'
 import PetLoader from '@/components/PetLoader.vue'
 
 const props = defineProps({ jarId: Number })
@@ -67,32 +68,30 @@ function pick(event) {
 }
 function drop(index) {
   URL.revokeObjectURL(photos.value[index].url)
+  if (photos.value[index].upload) discardUpload(photos.value[index].upload)
   photos.value.splice(index, 1)
   current.value = Math.min(current.value, Math.max(0, photos.value.length - 1))
   locateFromPhotos()
 }
 onBeforeUnmount(() => photos.value.forEach(p => URL.revokeObjectURL(p.url)))
 
-// Upload every photo first (staged), then create the memory with all of them in one
-// request, so a failed upload never leaves a memory with missing photos. Already
-// uploaded photos keep their token, so a retry only sends the rest.
+// Upload every photo first (straight to S3, as they are), then create the memory with all of them in one
+// request, so a failed upload never leaves a memory with missing photos. Already uploaded photos keep
+// their upload id, so a retry only sends the rest.
 function save() {
   run(async () => {
     const total = photos.value.length
-    progress.value = { done: photos.value.filter(p => p.token).length, total, part: 0 }
-    // Each photo keeps its own GPS (a memory can span several places), read before uploadablePhoto()
-    // re-encodes and drops it, and named once per area.
+    progress.value = { done: photos.value.filter(p => p.upload).length, total, part: 0 }
+    // Each photo keeps its own GPS (a memory can span several places), named once per area.
     for (const p of photos.value) if (!p.video && p.gps === undefined) p.gps = await photoLocation(p.file)
-    const places = await namePlaces(photos.value.map(p => (p.token ? null : p.gps || null)), location.value)
+    const places = await namePlaces(photos.value.map(p => (p.upload ? null : p.gps || null)), location.value)
     for (const [i, p] of photos.value.entries()) {
-      if (p.token) continue
-      const body = new FormData()
-      body.append('file', await uploadablePhoto(p.file))
-      appendLocation(body, p.gps, places[i])
-      p.token = (await upload('photos/stage/', body, part => { progress.value.part = part })).token
+      if (p.upload) continue
+      const where = p.gps ? { ...p.gps, place: places[i] || '' } : null
+      p.upload = (await uploadFile(p.file, { location: where }, part => { progress.value.part = part })).id
       progress.value = { ...progress.value, done: progress.value.done + 1, part: 0 }
     }
-    await api('memories/', { method: 'POST', body: { ...form.value, ...(location.value ?? {}), staged_photos: photos.value.map(p => p.token) } })
+    await api('memories/', { method: 'POST', body: { ...form.value, ...(location.value ?? {}), uploads: photos.value.map(p => p.upload) } })
     if (total) await new Promise(resolve => setTimeout(resolve, 700)) // let "5/5 · 100%" be seen
     photos.value.forEach(p => URL.revokeObjectURL(p.url))
     photos.value = []

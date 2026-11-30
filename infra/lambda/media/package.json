@@ -1,0 +1,10 @@
+{
+  "name": "lovecabinet-media",
+  "private": true,
+  "type": "module",
+  "description": "Lambda: WebP copies of uploaded photos (see index.mjs). Build: ./deploy.sh",
+  "dependencies": {
+    "heic-decode": "^2.0.0",
+    "sharp": "^0.34.1"
+  }
+}

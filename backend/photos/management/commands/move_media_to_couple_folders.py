@@ -6,7 +6,7 @@ it's safe to run while the app is in use, and to re-run (moved photos are skippe
 """
 from django.core.management.base import BaseCommand
 from memories.models import Memory
-from photos.services import memory_prefix, object_keys, relocate_photos
+from photos.services import is_couple_key, memory_prefix, object_keys, relocate_photos
 
 class Command(BaseCommand):
     help = 'Move photo/video objects to media/c<couple>/<jar>/<memory>/ keys.'
@@ -18,7 +18,7 @@ class Command(BaseCommand):
         photos = objects = 0
         for memory in Memory.objects.select_related('jar__cabinet').prefetch_related('photos').order_by('pk'):
             prefix = memory_prefix(memory)
-            pending = [p for p in memory.photos.all() if not p.object_key.startswith(prefix)]
+            pending = [p for p in memory.photos.all() if not p.object_key.startswith(prefix) and not is_couple_key(p.object_key)]
             if not pending:
                 continue
             photos += len(pending)
